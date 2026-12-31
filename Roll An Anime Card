@@ -1,0 +1,2906 @@
+-- Azazel: automation menu for Roll Anime Cards!
+-- Uses the game's own actions. Never fires Robux, admin or developer remotes.
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local Http = game:GetService("HttpService")
+local Run = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local Tags = game:GetService("CollectionService")
+local UIS = game:GetService("UserInputService")
+local Paths = game:GetService("PathfindingService")
+
+local env = getgenv() :: any
+if env.AzazelStop then
+	pcall(env.AzazelStop)
+end
+
+local LP = Players.LocalPlayer
+local Remotes = RS:WaitForChild("Remotes")
+local BaseAction = Remotes:WaitForChild("BaseAction") :: RemoteFunction
+
+local function load(name: string): any
+	return (require :: any)(RS:WaitForChild(name))
+end
+
+local Cards = load("CardMetadata")
+local Money = load("MoneyMath")
+local Format = load("NumberFormatter")
+local Economy = load("EconomyConfig")
+local Luck = load("CardLuckConfig")
+local Unlocks = load("UnlockablesConfig")
+local Grades = load("GradeConfig")
+local Fuse = load("FuseConfig")
+local Craft = load("CraftConfig")
+local Tower = load("TowerConfig")
+local TraitSlots = load("TraitSlots")
+local Boss = load("BossFightConfig")
+local Dungeon = load("DungeonConfig")
+local Summon = load("SummonConfig")
+local Items = load("InventoryItems")
+
+---------------------------------------------------------------- settings
+
+-- every rarity from this one up
+local function raritiesFrom(rarity: string): { string }
+	return table.move(Cards.Rarities, table.find(Cards.Rarities, rarity) or 1, #Cards.Rarities, 1, {})
+end
+
+local S: { [string]: any } = {
+	reserve = 0,
+	walk = true,
+	walkGap = 20,
+	stopRoll = true,
+	holdSave = true,
+	holdMinutes = 10,
+	roll = false,
+	buy = false,
+	buyRarities = table.clone(Cards.Rarities),
+	buyNewOnly = false,
+	buyBetter = false,
+	alwaysBuy = {},
+	collect = false,
+	pack = true,
+	binMin = 50,
+	collectEvery = 0,
+	equip = false,
+	equipMode = "Income",
+	showcase = false,
+	trash = false,
+	trashRarities = { "Common" },
+	trashKeep = 5,
+	trashIngredients = true,
+	upgrade = false,
+	upRoller = true,
+	rollerTypes = { "Luck", "Pedestals", "Auto Roller" },
+	luckLimit = 0,
+	upFloors = true,
+	floorTypes = { "Scan Speed", "Scan Yield" },
+	floorPicks = { "All" },
+	yieldLimit = 0,
+	upPackager = true,
+	packLimit = 0,
+	upgradeCards = false,
+	cardLevel = 50,
+	pickUpgrade = table.clone(Cards.Rarities),
+	upgradeAmount = "1x",
+	expand = false,
+	expandTypes = { "Card Slots", "Floors", "Machines" },
+	grade = false,
+	gradeTarget = "A",
+	gradePay = "Cash",
+	pickGrade = raritiesFrom("Legendary"),
+	fuseTier = "Rainbow",
+	pickReroll = table.clone(Cards.Rarities),
+	fuse = false,
+	craft = false,
+	tower = false,
+	trait = false,
+	traitTargets = { "Twin Strike", "Vampiric", "Deadeye", "Sovereign" },
+	traitCards = 3,
+	boss = false,
+	bossTickets = false,
+	bossShop = false,
+	bossItems = { "Card" },
+	dungeon = false,
+	dungeonFarm = false,
+	summon = false,
+	summonAmount = "Most I can",
+	bestTeam = true,
+	rewards = false,
+	rewardKinds = { "Daily Reward", "Playtime Rewards", "Quests", "Group Reward" },
+	boosts = false,
+	boostKinds = { "Roll Speed", "Money", "Luck" },
+	boostTogether = false,
+	dragon = false,
+	dragonVote = "Money",
+	cutscenes = false,
+	status = true,
+	webhook = false,
+	webhookUrl = "",
+	webhookName = false,
+	webhookRarities = raritiesFrom("Mythic"),
+	alerts = { "Rare cards rolled", "New best tower floor", "Boss fights", "Session stats", "Crafts", "Summons", "Dungeons" },
+	pingId = "",
+	webhookMinutes = 30,
+	potato = false,
+	black = false,
+	fps = false,
+	fpsCap = 30,
+	antiAfk = false,
+	reexecute = false,
+	menuKey = "RightShift",
+	menuButton = true,
+	onTop = false,
+	uiScale = 100,
+	dim = false,
+	dimAmount = 50,
+	weather = "Off",
+	weatherMenuOnly = true,
+	island = false,
+}
+
+local alive = true
+local connections: { RBXScriptConnection } = {}
+local activity: { [string]: string } = {}
+local started = os.clock()
+local startMoney = tostring(LP:GetAttribute("MoneyCents") or "0")
+local startRolls = tonumber(LP:GetAttribute("StatCardsRolled")) or 0
+local bought = 0
+local upgradesDone = 0
+local bestPull: any = nil
+
+---------------------------------------------------------------- helpers
+
+local function connect(signal: any, fn: any)
+	table.insert(connections, signal:Connect(fn))
+end
+
+local function attr(name: string): number
+	return tonumber(LP:GetAttribute(name)) or 0
+end
+
+local function decode(text: any): { [any]: any }
+	local ok, value = pcall(Http.JSONDecode, Http, text)
+	return if ok and type(value) == "table" then value else {}
+end
+
+local function has(list: any, value: any): boolean
+	return type(list) == "table" and table.find(list, value) ~= nil
+end
+
+local function serverNow(): number
+	return workspace:GetServerTimeNow()
+end
+
+local function base(): any
+	local bases = workspace:FindFirstChild("Bases")
+	return bases and bases:FindFirstChild(tostring(LP:GetAttribute("BaseName")))
+end
+
+local function unlocked(id: string): boolean
+	local own = base()
+	return own ~= nil and own:GetAttribute("Unlocked_" .. id) == true
+end
+
+local function cash(cents: any): string
+	local ok, text = pcall(Format.FormatMoneyCents, tostring(cents or "0"))
+	return if ok then text else "?"
+end
+
+local current: any = nil
+
+-- true while rolling is paused for a card that costs too much right now
+local function holding(): boolean
+	return S.buy and S.stopRoll and current ~= nil and not current.done and current.wanted ~= nil
+end
+
+-- true when the price fits in the balance after the reserve is set aside
+local function afford(price: any, forRoll: boolean?): boolean
+	if price == nil or (not forRoll and S.holdSave and holding()) then
+		return false
+	end
+	local ok, result = pcall(function()
+		local budget = Money.MultiplyBasisPoints(tostring(LP:GetAttribute("MoneyCents") or "0"), (100 - S.reserve) * 100, "floor")
+		return Money.Compare(tostring(price), budget) <= 0
+	end)
+	return ok and result
+end
+
+-- how long your income needs to cover a price
+local function secondsToAfford(price: any): number
+	local own = base()
+	local ok, result = pcall(function()
+		local have = Money.ToApproxDollars(tostring(LP:GetAttribute("MoneyCents") or "0")) * (100 - S.reserve) / 100
+		local earn = Money.ToApproxDollars(tostring(own:GetAttribute("IncomeCentsPerSecond") or "0"))
+		return (Money.ToApproxDollars(tostring(price)) - have) / math.max(earn, 0.01)
+	end)
+	return if ok then result else math.huge
+end
+
+local function cheaper(a: any, b: any): boolean
+	return Money.Compare(tostring(a.price), tostring(b.price)) < 0
+end
+
+local function rank(rarity: any): number
+	return Cards.GetRarityRank(rarity) or 0
+end
+
+-- income of a fresh level 1 copy, for comparing cards
+local function baseIncome(name: string): number
+	local ok, value = pcall(function()
+		return Money.ToApproxDollars(Cards.GetIncomePerSecondCents(name, 1))
+	end)
+	return if ok then tonumber(value) or 0 else 0
+end
+
+local function rarityIn(list: any, name: string): boolean
+	local card = Cards.GetCard(name)
+	return card ~= nil and has(list, card.rarity)
+end
+local function stacks(): { any }
+	return decode(LP:GetAttribute("CardStacks"))
+end
+
+local function act(name: string, ...): any
+	local ok, result = pcall(BaseAction.InvokeServer, BaseAction, name, ...)
+	if ok and type(result) == "table" then
+		return result
+	end
+	return { success = false, reason = "Error" }
+end
+
+---------------------------------------------------------------- walking
+
+-- [walker]
+local owner: thread? = nil
+local depth = 0
+local lastErrand = -1000
+local urgentWaiting = 0
+local jobOf: { [thread]: string } = {}
+local wants: { [string]: number } = {}
+local lastTrip: { [string]: number } = {}
+
+-- While rolling, errands wait out the gap and then take turns, longest wait first.
+local function mayTrip(): boolean
+	local key = jobOf[coroutine.running()] or "other"
+	local now = os.clock()
+	-- a paused roller doesn't need you at the lever
+	if not S.roll or holding() then
+		return true
+	end
+	wants[key] = now
+	if now - lastErrand < S.walkGap then
+		return false
+	end
+	for other, time in wants do
+		if other ~= key and S[other] and now - time < S.walkGap + 5
+			and (lastTrip[other] or -1000) < (lastTrip[key] or -1000)
+		then
+			return false
+		end
+	end
+	return true
+end
+
+local function tripDone()
+	local key = jobOf[coroutine.running()] or "other"
+	lastErrand = os.clock()
+	lastTrip[key] = lastErrand
+	wants[key] = nil :: any
+end
+
+-- One thing walks at a time. The same thread may lock again inside its own trip.
+local function lock(urgent: boolean?): boolean
+	local me = coroutine.running()
+	if owner ~= me then
+		local limit = os.clock() + 120
+		if urgent then
+			urgentWaiting += 1
+		end
+		while owner or (not urgent and urgentWaiting > 0) do
+			if os.clock() > limit or not alive then
+				break
+			end
+			task.wait(0.05)
+		end
+		if urgent then
+			urgentWaiting -= 1
+		end
+		if owner or not alive then
+			return false
+		end
+	end
+	owner = me
+	depth += 1
+	return true
+end
+
+local function unlock()
+	depth -= 1
+	if depth <= 0 then
+		depth = 0
+		owner = nil
+	end
+end
+
+local function positionOf(target: any): Vector3?
+	if typeof(target) == "Vector3" then
+		return target
+	elseif typeof(target) ~= "Instance" then
+		return nil
+	elseif target:IsA("ProximityPrompt") then
+		return positionOf(target.Parent)
+	elseif target:IsA("Attachment") then
+		return target.WorldPosition
+	elseif target:IsA("PVInstance") then
+		-- boards: stand in front of the screen, not inside the frame
+		local screen = target:FindFirstChild("ScreenSurface")
+		if screen and screen:IsA("BasePart") then
+			local look = screen.CFrame.LookVector
+			return screen.Position + Vector3.new(look.X, 0, look.Z).Unit * 4
+		end
+		return target:GetPivot().Position
+	end
+	return nil
+end
+
+local function body(): (any, any)
+	local character = LP.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if root and humanoid and humanoid.Health > 0 then
+		return root, humanoid
+	end
+	return nil, nil
+end
+
+local function distance(goal: Vector3): number
+	local root = body()
+	return if root then (root.Position - goal).Magnitude else math.huge
+end
+
+-- Tries the spot itself, then the floor around it, because some targets sit inside a machine.
+local function findPath(goal: Vector3, radius: number): any
+	local root = body()
+	if not root then
+		return nil
+	end
+	local spots = { goal, goal - Vector3.new(0, 4, 0) }
+	for _, height in { -3, 1 } do
+		for step = 0, 7 do
+			local angle = step * math.pi / 4
+			table.insert(spots, goal + Vector3.new(math.cos(angle) * 6, height, math.sin(angle) * 6))
+		end
+	end
+	for _, spot in spots do
+		local path = Paths:CreatePath({ AgentRadius = radius, AgentHeight = 5, AgentCanJump = true, WaypointSpacing = 5 })
+		local ok = pcall(path.ComputeAsync, path, root.Position, spot)
+		if ok and path.Status == Enum.PathStatus.Success then
+			local points = path:GetWaypoints()
+			local last = points[#points]
+			-- your body is about 4 studs above the route; ignore routes under the floor
+			if last and (last.Position + Vector3.new(0, 4, 0) - goal).Magnitude < 9 then
+				return points
+			end
+		end
+	end
+	return nil
+end
+
+local function canWalk(): boolean
+	return alive and S.walk and not LP:GetAttribute("DungeonActive")
+end
+
+-- Walks one stretch until the character is within range of the goal.
+local function walkLeg(goal: Vector3, range: number): boolean
+	local limit = os.clock() + 45
+	for attempt = 1, 6 do
+		if distance(goal) <= range then
+			break
+		end
+		if not canWalk() or os.clock() > limit then
+			return false
+		end
+		-- wide routes keep off machine edges, narrow ones are the fallback
+		local points = findPath(goal, if attempt <= 2 then 3 else 2) or findPath(goal, 1.5)
+		if not points then
+			return false
+		end
+		for index = 2, #points do
+			local point = points[index]
+			local root, humanoid = body()
+			if not root or distance(goal) <= range then
+				break
+			end
+			if point.Action == Enum.PathWaypointAction.Jump then
+				humanoid.Jump = true
+			end
+			local best, moved = math.huge, os.clock()
+			local stuck = false
+			while canWalk() and root.Parent and humanoid.Health > 0 do
+				humanoid:MoveTo(point.Position)
+				task.wait(0.05)
+				local gap = point.Position - root.Position
+				local flat = Vector3.new(gap.X, 0, gap.Z).Magnitude
+				if flat < 2.2 or distance(goal) <= range then
+					break
+				end
+				if flat < best - 0.3 then
+					best, moved = flat, os.clock()
+				elseif os.clock() - moved > 1.4 then
+					stuck = true
+					break
+				elseif os.clock() - moved > 0.5 then
+					humanoid.Jump = true
+				end
+			end
+			if stuck then
+				-- back off sideways, then plan again from there
+				local side = root.CFrame.RightVector * (if attempt % 2 == 0 then 7 else -7)
+				local until_ = os.clock() + 0.6
+				while os.clock() < until_ do
+					humanoid:MoveTo(root.Position + side - root.CFrame.LookVector * 4)
+					task.wait(0.05)
+				end
+				break
+			end
+		end
+	end
+	local root, humanoid = body()
+	if root then
+		humanoid:MoveTo(root.Position)
+	end
+	return distance(goal) <= range
+end
+
+-- The floors step up and away from the ground, with one long ramp at each end.
+-- Everything is measured from floor 1's outer card slots, so any plot works.
+local FLOOR_RISE, FLOOR_DEPTH = 12, 21.75
+
+local function baseLayout(): any
+	local own = base()
+	local lever = own and own:FindFirstChild("Lever", true)
+	local first, last: any = nil, nil
+	for _, slot in Tags:GetTagged("CardSlot") do
+		if own and slot:IsDescendantOf(own) and slot:GetAttribute("Floor") == 1 then
+			if slot:GetAttribute("SlotIndex") == 1 then
+				first = slot:GetPivot().Position
+			elseif slot:GetAttribute("SlotIndex") == Economy.CardSlotsPerFloor then
+				last = slot:GetPivot().Position
+			end
+		end
+	end
+	if not lever or not first or not last then
+		return nil
+	end
+	local right = Vector3.new(last.X - first.X, 0, last.Z - first.Z).Unit
+	local toLever = lever:GetPivot().Position - first
+	local front = Vector3.new(toLever.X, 0, toLever.Z)
+	front = (front - right * front:Dot(right)).Unit
+	return { origin = first, along = right, front = front, width = (last - first):Dot(right) }
+end
+
+-- 0 is the ground, 1 and up are the card floors
+local function levelOf(layout: any, spot: Vector3): number
+	local ahead = (spot - layout.origin):Dot(layout.front)
+	if ahead > 11 then
+		return 0
+	end
+	return math.max(1, math.floor(-ahead / FLOOR_DEPTH + 0.5) + 1)
+end
+
+-- across: studs along the cards from slot 1. ahead: studs in front of the cards.
+local function floorSpot(layout: any, across: number, ahead: number, level: number): Vector3
+	return layout.origin + layout.along * across
+		+ layout.front * (ahead - (level - 1) * FLOOR_DEPTH)
+		+ Vector3.new(0, (level - 1) * FLOOR_RISE, 0)
+end
+
+-- Walks in a straight line, for ramps and the clear lane in front of the cards.
+local function walkStraight(spot: Vector3): boolean
+	local best, moved = math.huge, os.clock()
+	while canWalk() do
+		local root, humanoid = body()
+		if not root then
+			return false
+		end
+		local gap = spot - root.Position
+		local flat = Vector3.new(gap.X, 0, gap.Z).Magnitude
+		if flat < 2 then
+			return math.abs(gap.Y) < 8
+		end
+		if flat < best - 0.3 then
+			best, moved = flat, os.clock()
+		elseif os.clock() - moved > 1.5 then
+			return false
+		elseif os.clock() - moved > 0.4 then
+			humanoid.Jump = true
+		end
+		humanoid:MoveTo(spot)
+		task.wait(0.05)
+	end
+	return false
+end
+
+local LANE = 3
+
+-- Walks until within range of the goal: up by the left ramp, down by the right one.
+local function walkTo(goal: Vector3, range: number): boolean
+	local root = body()
+	if not root or distance(goal) <= range then
+		return root ~= nil
+	end
+	local layout = baseLayout()
+	if layout and not LP:GetAttribute("AtSkyIsland") then
+		local from, to = levelOf(layout, root.Position), levelOf(layout, goal)
+		local clear = true
+		if from ~= to then
+			local ramp = if to > from then -16.5 else layout.width + 16.5
+			if from == 0 then
+				clear = walkLeg(floorSpot(layout, ramp, 21, 1) - Vector3.new(0, 4, 0), 5)
+			else
+				clear = walkStraight(floorSpot(layout, ramp, LANE, from))
+					or walkLeg(floorSpot(layout, ramp, LANE, from) + Vector3.new(0, 4, 0), 4)
+			end
+			if clear then
+				clear = walkStraight(floorSpot(layout, ramp, if to == 0 then 21 else LANE, math.max(to, 1)))
+			end
+		end
+		if clear and to > 0 then
+			local across = (goal - layout.origin):Dot(layout.along)
+			walkStraight(floorSpot(layout, across, LANE, to))
+		end
+	end
+	return walkLeg(goal, range)
+end
+-- Walks over and runs fn, stepping closer while the server still says it is too far.
+local function reach(target: any, fn: () -> any, urgent: boolean?): any
+	local goal = positionOf(target)
+	if not goal or not canWalk() then
+		return nil
+	end
+	-- keeps errands from pulling you off the lever constantly
+	local inside = owner == coroutine.running()
+	if not urgent and not inside and not mayTrip() then
+		return { success = false, reason = "Later" }
+	end
+	if not lock(urgent) then
+		return nil
+	end
+	-- someone else may have finished a trip while this one was queued
+	if not urgent and not inside and not mayTrip() then
+		unlock()
+		return { success = false, reason = "Later" }
+	end
+	local key = jobOf[coroutine.running()]
+	if key then
+		activity[key] = "Walking"
+	end
+	local ok, result = pcall(function()
+		local answer: any = nil
+		for _, range in { 8, 5.5, 4 } do
+			local arrived = walkTo(goal, range)
+			if arrived or range == 8 then
+				answer = fn()
+			end
+			if not arrived or not answer or answer.reason ~= "TooFar" then
+				break
+			end
+		end
+		return answer
+	end)
+	if not urgent and not inside then
+		tripDone()
+	end
+	unlock()
+	return if ok then result else nil
+end
+-- [/walker]
+
+-- Remote first; walk over only when the server says it is too far.
+local function doAt(target: any, fn: () -> any): any
+	local result = fn()
+	if result.reason == "TooFar" then
+		result = reach(target, fn) or result
+	end
+	return result
+end
+
+local function actAt(target: any, name: string, ...): any
+	local args = table.pack(...)
+	return doAt(target, function()
+		return act(name, table.unpack(args, 1, args.n))
+	end)
+end
+
+-- The sky island has no walkable route, so this uses the game's own travel button.
+local function actSky(station: any, name: string, ...): any
+	local args = table.pack(...)
+	local result = act(name, ...)
+	if result.reason ~= "TooFar" or not canWalk() or not lock() then
+		return result
+	end
+	pcall(function()
+		if act("Teleport", "Up").success then
+			local limit = os.clock() + 3
+			while not LP:GetAttribute("AtSkyIsland") and os.clock() < limit do
+				task.wait(0.1)
+			end
+			task.wait(0.3)
+			result = actAt(station, name, table.unpack(args, 1, args.n))
+			if not LP:GetAttribute("DungeonActive") then
+				act("Teleport", "Home")
+			end
+		end
+	end)
+	unlock()
+	return result
+end
+
+local function firePrompt(prompt: any, urgent: boolean?): any
+	local spot = positionOf(prompt)
+	if not spot or not prompt.Enabled then
+		return nil
+	end
+	local function fire()
+		fireproximityprompt(prompt)
+		task.wait(0.15)
+		return { success = true }
+	end
+	if distance(spot) <= prompt.MaxActivationDistance - 1 then
+		return fire()
+	end
+	return reach(prompt, function()
+		return if distance(spot) <= prompt.MaxActivationDistance then fire() else { success = false, reason = "TooFar" }
+	end, urgent)
+end
+local function findPrompt(parent: any, kind: string): any
+	if parent then
+		for _, item in parent:GetDescendants() do
+			if item:IsA("ProximityPrompt") and item:GetAttribute("PromptKind") == kind then
+				return item
+			end
+		end
+	end
+	return nil
+end
+
+---------------------------------------------------------------- webhook
+
+local queue: { any } = {}
+
+local function validHook(url: any): boolean
+	return type(url) == "string"
+		and (url:match("^https://discord%.com/api/webhooks/%d+/[%w_%-]+$") ~= nil
+			or url:match("^https://discordapp%.com/api/webhooks/%d+/[%w_%-]+$") ~= nil)
+end
+
+local ALERT_OF: { [string]: string } = {
+	["Rare card rolled"] = "Rare cards rolled",
+	["Card bought"] = "Cards bought",
+	["New best tower floor"] = "New best tower floor",
+	["Tower run ended"] = "Tower runs",
+	["Boss fight"] = "Boss fights",
+	["Azazel summary"] = "Session stats",
+	["Craft finished"] = "Crafts",
+	Summoned = "Summons",
+	["Dungeon started"] = "Dungeons",
+}
+
+local function report(title: string, text: string, color: number?, force: boolean?)
+	local alert = ALERT_OF[title]
+	if alert and not has(S.alerts, alert) then
+		return
+	end
+	if (S.webhook or force) and validHook(S.webhookUrl) and #queue < 20 then
+		table.insert(queue, { title = title, text = text, color = color or 0xC4283F, ping = title ~= "Azazel summary" })
+	end
+end
+
+local function summary(): string
+	local own = base()
+	local gained = "0"
+	pcall(function()
+		gained = Money.SubtractClamped(tostring(LP:GetAttribute("MoneyCents") or "0"), startMoney)
+	end)
+	local seconds = math.max(60, math.floor(os.clock() - started))
+	local rolled = attr("StatCardsRolled") - startRolls
+	local hourly = "0"
+	pcall(function()
+		hourly = Money.MultiplyDivide(gained, 3600, seconds, "floor")
+	end)
+	local slots, open = 0, 0
+	for _, slot in Tags:GetTagged("CardSlot") do
+		if own and slot:IsDescendantOf(own) then
+			slots += 1
+			if slot:GetAttribute("Unlocked") == true then
+				open += 1
+			end
+		end
+	end
+	local making = LP:GetAttribute("CraftCard") or ""
+	return table.concat({
+		"Cash: " .. cash(LP:GetAttribute("MoneyCents")) .. " (+" .. cash(gained) .. ")",
+		"Income: " .. cash(own and own:GetAttribute("IncomeCentsPerSecond")) .. "/s",
+		"Earning: " .. cash(hourly) .. "/h",
+		"Cards rolled: " .. rolled .. " (" .. math.floor(rolled * 3600 / seconds) .. "/h), bought: " .. bought,
+		"Upgrades: " .. upgradesDone .. ", card slots: " .. open .. "/" .. slots,
+		"Crafting: " .. (if making ~= "" then Cards.GetDisplayName(making) else "nothing"),
+		"Best pull: " .. (if bestPull then bestPull.name .. " (" .. bestPull.rarity .. ")" else "none yet"),
+		"Floor: " .. attr("MaxFloorUnlocked") .. ", tower best: " .. attr("TowerBest"),
+	}, "\n")
+end
+
+---------------------------------------------------------------- workers
+
+local workers: { any } = {}
+
+local function worker(key: string, label: string, interval: number, fn: () -> any)
+	table.insert(workers, { key = key, label = label, interval = interval, fn = fn })
+end
+
+-- Pauses one action after the server refuses it, so nothing is spammed.
+local blocked: { [string]: number } = {}
+
+local function ready(id: string): boolean
+	return (blocked[id] or 0) <= os.clock()
+end
+
+local function settle(id: string, result: any, wait: number?): boolean
+	if result and result.success then
+		blocked[id] = nil
+		return true
+	end
+	if result and result.reason == "Later" then
+		blocked[id] = math.max(lastErrand + S.walkGap, os.clock() + 2)
+		return false
+	end
+	blocked[id] = os.clock() + (wait or 10)
+	return false
+end
+
+-------- rolling and buying
+
+connect((Remotes:WaitForChild("RollerRollEvent") :: any).OnClientEvent, function(value: any)
+	if type(value) ~= "table" then
+		return
+	end
+	if value.rollUnlocked == true then
+		if current then
+			current.open = true
+		end
+		return
+	end
+	current = {
+		results = value.results or {},
+		time = os.clock(),
+		open = value.restore == true,
+		done = false,
+	}
+	for _, item in current.results do
+		local card = Cards.GetCard(item.cardName)
+		if card and (not bestPull or rank(card.rarity) > rank(bestPull.rarity)) then
+			bestPull = { name = Cards.GetDisplayName(item.cardName), rarity = card.rarity }
+		end
+		if card and has(S.webhookRarities, card.rarity) then
+			report("Rare card rolled", Cards.GetDisplayName(item.cardName) .. " (" .. card.rarity .. ")", 0xC9A227)
+		end
+	end
+end)
+
+connect((Remotes:WaitForChild("RollerPurchaseEvent") :: any).OnClientEvent, function(value: any)
+	if type(value) ~= "table" then
+		return
+	end
+	if value.success == true then
+		bought += 1
+		local card = Cards.GetCard(value.cardName)
+		if card and has(S.webhookRarities, card.rarity) then
+			report("Card bought", Cards.GetDisplayName(value.cardName) .. " (" .. card.rarity .. ")", 0x2F9E6B)
+		end
+	end
+	for _, item in if current then current.results else {} do
+		if item.pedestalName == value.pedestalName and (value.cardName == nil or value.cardName == item.cardName) then
+			item.answer = value.reason or "Bought"
+			if value.success == true or value.reason == "Expired" or value.reason == "Stolen" then
+				item.finished = true
+			end
+		end
+	end
+end)
+
+worker("roll", "Auto Roll", 0.25, function()
+	if LP:GetAttribute("AutoRollOn") == true then
+		return "The in-game Auto Roller is running"
+	end
+	if holding() then
+		return "Paused for " .. Cards.GetDisplayName(current.wanted.cardName)
+	end
+	if S.buy and current and not current.done and os.clock() - current.time < 15 then
+		return "Waiting for the purchase"
+	end
+	local own = base()
+	local area = own and own:FindFirstChild("RollerArea")
+	local roller = area and area:FindFirstChild("Roller")
+	local prompt = findPrompt(roller and roller:FindFirstChild("Lever"), "Roll")
+	if prompt and prompt.Enabled then
+		firePrompt(prompt, true)
+		task.wait(0.6)
+	end
+	return "Rolling"
+end)
+
+-- True when a slot is free or the card earns more than your weakest placed card.
+local function beatsPlaced(name: string): boolean
+	local own = base()
+	local weakest = math.huge
+	for _, slot in Tags:GetTagged("CardSlot") do
+		if own and slot:IsDescendantOf(own) and slot:GetAttribute("Unlocked") == true then
+			local placed = slot:GetAttribute("CardName")
+			if not placed or placed == "" then
+				return true
+			end
+			weakest = math.min(weakest, baseIncome(placed))
+		end
+	end
+	return baseIncome(name) > weakest
+end
+
+worker("buy", "Auto Buy", 0.2, function()
+	local roll = current
+	if not roll or roll.done then
+		return "Waiting for a roll"
+	end
+	if not roll.open and os.clock() - roll.time < 3.3 then
+		return "Waiting for the reveal"
+	end
+	local known = if S.buyNewOnly then decode(LP:GetAttribute("DiscoveredCards")) else {}
+	local own = base()
+	local wanted: any = nil
+	for _, item in roll.results do
+		local card = Cards.GetCard(item.cardName)
+		local price = item.costCents or (card and card.costCents)
+		local match = card
+			and not item.finished
+			and (has(S.alwaysBuy, card.rarity)
+				or (has(S.buyRarities, card.rarity)
+					and not (S.buyNewOnly and has(known, card.name))
+					and (not S.buyBetter or beatsPlaced(card.name))))
+		if match and afford(price, true) then
+			local function buy(): any
+				item.answer = nil;
+				(Remotes:FindFirstChild("RollerPurchaseEvent") :: any):FireServer(item.pedestalName, item.cardName)
+				local limit = os.clock() + 2
+				while not item.answer and os.clock() < limit do
+					task.wait(0.05)
+				end
+				return { success = item.finished == true, reason = item.answer or "TooFar" }
+			end
+			if buy().reason == "TooFar" then
+				local pedestals = own and own:FindFirstChild("CardPedestals", true)
+				reach(pedestals and pedestals:FindFirstChild(item.pedestalName), buy, true)
+			end
+			item.finished = true
+		elseif match and S.stopRoll and not wanted and (S.holdMinutes == 0 or secondsToAfford(price) <= S.holdMinutes * 60) then
+			item.price = price
+			wanted = item
+		end
+	end
+	if current ~= roll then
+		return "New roll"
+	end
+	roll.wanted = wanted
+	if wanted then
+		return "Saving for " .. Cards.GetDisplayName(wanted.cardName) .. " (" .. cash(wanted.price) .. ")"
+	end
+	roll.done = true
+	return "Bought " .. bought .. " this session"
+end)
+
+-------- collecting
+
+local function carrying(kind: string?): boolean
+	return attr("CarryCount") > 0 and (kind == nil or LP:GetAttribute("CarryKind") == kind)
+end
+
+local function sell(own: any): boolean
+	return actAt(findPrompt(own:FindFirstChild("SellTable"), "Sell"), "SellCarry").success == true
+end
+
+-- One trip: bin, packager, wait for the packs, sell table.
+local function collectTrip(own: any, packager: any?): string
+	if carrying("Packs") or (carrying() and not packager) then
+		return if sell(own) then "Sold" else "Couldn't reach the sell table"
+	end
+	local bin = tonumber(own:GetAttribute("TrayCount")) or 0
+	if not carrying() and bin > 0 then
+		actAt(findPrompt(own:FindFirstChild("CollectionBin"), "Tray"), "PickUpTray")
+		task.wait(0.3)
+	end
+	if not packager then
+		return if carrying() and sell(own) then "Sold" else "Nothing to sell yet"
+	end
+	if carrying("Cards") then
+		local loaded = actAt(findPrompt(packager, "PackLoad"), "PackagerLoad")
+		if not loaded.success then
+			return "Packager refused: " .. tostring(loaded.reason)
+		end
+		task.wait(0.5)
+	end
+	activity.collect = "Packing"
+	local limit = os.clock() + 20
+	while alive and S.collect and os.clock() < limit
+		and ((tonumber(packager:GetAttribute("PackQueueCount")) or 0) > 0
+			or (packager:GetAttribute("PackInsideCents") or "0") ~= "0")
+	do
+		task.wait(0.25)
+	end
+	if (tonumber(packager:GetAttribute("PackOutCount")) or 0) > 0 then
+		local taken = actAt(findPrompt(packager, "PackTake"), "PackagerTake")
+		if not taken.success then
+			return "Couldn't take the packs: " .. tostring(taken.reason)
+		end
+		task.wait(0.3)
+	end
+	return if carrying() and sell(own) then "Sold packs" else "Packs still in progress"
+end
+
+local lastCollect = -1000
+
+worker("collect", "Collect & Sell", 1, function()
+	local own = base()
+	if not own then
+		return "Waiting for your base"
+	end
+	local packager = own:FindFirstChild("CardPackager")
+	if not S.pack or not unlocked("CardPackager") then
+		packager = nil
+	end
+	local bin = tonumber(own:GetAttribute("TrayCount")) or 0
+	local packs = packager and tonumber(packager:GetAttribute("PackOutCount")) or 0
+	if not carrying() and packs == 0 and bin < math.max(1, S.binMin) then
+		return "Bin has " .. bin .. " of " .. S.binMin .. " cards"
+	end
+	if not carrying() and os.clock() - lastCollect < S.collectEvery then
+		return "Next trip in " .. math.ceil(S.collectEvery - (os.clock() - lastCollect)) .. "s"
+	end
+	if not mayTrip() then
+		return "Waiting for its turn to walk"
+	end
+	if not lock() then
+		return "Waiting for another trip"
+	end
+	if not mayTrip() then
+		unlock()
+		return "Waiting for its turn to walk"
+	end
+	activity.collect = "Collecting"
+	local ok, result = pcall(collectTrip, own, packager)
+	lastCollect = os.clock()
+	tripDone()
+	unlock()
+	if not ok then
+		error(result)
+	end
+	return result
+end)
+-------- card placement
+
+local lastStacks: any = nil
+
+worker("equip", "Equip Best", 10, function()
+	local text = LP:GetAttribute("CardStacks")
+	local floor = LP:GetAttribute("MaxFloorUnlocked")
+	local mark = tostring(text) .. "|" .. tostring(floor) .. "|" .. S.equipMode
+	if mark == lastStacks then
+		return "Already best"
+	end
+	if act("EquipBest", S.equipMode).success then
+		lastStacks = mark
+		return "Sorted by " .. S.equipMode
+	end
+	return "Nothing to place"
+end)
+
+local function toolFor(id: any): any
+	for _, place in { LP:FindFirstChild("Backpack"), LP.Character } do
+		for _, tool in (place :: any):GetChildren() do
+			if tool:IsA("Tool") and tostring(tool:GetAttribute("StackId")) == tostring(id) then
+				return tool
+			end
+		end
+	end
+	return nil
+end
+
+worker("showcase", "Showcase", 15, function()
+	local own = base()
+	local character = LP.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not own or not humanoid then
+		return "Waiting for your character"
+	end
+	local open: any = nil
+	for _, name in Unlocks.ShowcasePedestals do
+		local pedestal = own:FindFirstChild(name)
+		if pedestal and unlocked(name) then
+			local ends = tonumber(pedestal:GetAttribute("ShowcaseBoostEndsAt")) or 0
+			if (pedestal:GetAttribute("ShowcaseCard") or "") == "" or (ends > 0 and ends < serverNow()) then
+				open = pedestal
+				break
+			end
+		end
+	end
+	if not open then
+		return "No free showcase pedestal"
+	end
+	local best, score = nil :: any, -1
+	for _, stack in stacks() do
+		local value = tonumber(Cards.GetShowcaseMultiplierBasisPoints(stack.Name)) or 0
+		if value > score and toolFor(stack.Id) then
+			best, score = stack, value
+		end
+	end
+	if not best then
+		return "No spare card to show"
+	end
+	humanoid:EquipTool(toolFor(best.Id))
+	task.wait(0.3)
+	local shown = firePrompt(findPrompt(open, "Showcase"))
+	task.wait(0.4)
+	humanoid:UnequipTools()
+	if not shown or not shown.success then
+		return "Waiting to walk to the showcase"
+	end
+	return "Showing " .. Cards.GetDisplayName(best.Name)
+end)
+
+-------- trash
+
+local ingredients: { [string]: boolean } = {}
+for _, recipe in Craft.Recipes do
+	for _, part in recipe do
+		ingredients[part.card] = true
+	end
+end
+
+worker("trash", "Trash Spares", 15, function()
+	local totals: { [string]: number } = {}
+	local list = stacks()
+	for _, stack in list do
+		totals[stack.Name] = (totals[stack.Name] or 0) + (tonumber(stack.Quantity) or 0)
+	end
+	local picks: { [string]: number } = {}
+	local count = 0
+	for _, stack in list do
+		local card = Cards.GetCard(stack.Name)
+		local plain = card
+			and (tonumber(stack.Level) or 1) <= 1
+			and not stack.Grade
+			and not stack.Fusion
+			and not stack.Trait
+			and not stack.Trait2
+			and stack.Favorite ~= true
+		if plain and has(S.trashRarities, card.rarity) and not (S.trashIngredients and ingredients[card.name]) then
+			local spare = math.min(tonumber(stack.Quantity) or 0, totals[stack.Name] - S.trashKeep, 200 - count)
+			if spare > 0 then
+				picks[tostring(stack.Id)] = spare
+				totals[stack.Name] -= spare
+				count += spare
+			end
+		end
+	end
+	if count == 0 then
+		return "No spares to trash"
+	end
+	local own = base()
+	local result = actAt(findPrompt(own and own:FindFirstChild("Trashcan"), "Discard"), "DiscardCards", picks)
+	return if result.success then "Trashed " .. count .. " cards" else "Trash refused: " .. tostring(result.reason)
+end)
+
+-------- upgrades and expansion
+
+local function buyCheapest(options: { any }): string
+	table.sort(options, cheaper)
+	for _, option in options do
+		if ready(option.id) and afford(option.price) then
+			if settle(option.id, option.run()) then
+				upgradesDone += 1
+				return option.id
+			end
+		end
+	end
+	if S.holdSave and holding() then
+		return "Paused, saving for a card"
+	end
+	for _, option in options do
+		if afford(option.price) then
+			return "Next: " .. option.id
+		end
+	end
+	return if options[1] then "Saving for " .. options[1].id .. " (" .. cash(options[1].price) .. ")" else "Everything is maxed"
+end
+
+local function under(level: any, limit: number): boolean
+	return limit == 0 or (tonumber(level) or 1) < limit
+end
+
+worker("upgrade", "Auto Upgrade", 1, function()
+	local own = base()
+	if not own then
+		return "Waiting for your base"
+	end
+	local options: { any } = {}
+	-- repriced lets one trip buy a few levels in a row
+	local function add(id: string, priceOf: () -> any, target: any, more: number, ...)
+		local price = priceOf()
+		if price and tostring(price) ~= "0" then
+			local args = table.pack(...)
+			table.insert(options, {
+				id = id,
+				price = price,
+				run = function()
+					return doAt(target, function()
+						local first = (act :: any)(table.unpack(args, 1, args.n))
+						local count = 0
+						while first.success and count < more do
+							task.wait(0.3)
+							local again = priceOf()
+							if not again or tostring(again) == "0" or not afford(again)
+								or not (act :: any)(table.unpack(args, 1, args.n)).success
+							then
+								break
+							end
+							count += 1
+						end
+						return first
+					end)
+				end,
+			})
+		end
+	end
+	if S.upRoller then
+		local area = own:FindFirstChild("RollerArea")
+		local board = area and area:FindFirstChild("UpgradeBoard_BaseUpgrades") or area
+		if has(S.rollerTypes, "Luck") then
+			add("Luck", function()
+				return if under(attr("RollingLuck"), S.luckLimit) then Luck.GetUpgradeCostCents(attr("RollingLuck")) else nil
+			end, board, 0, "UpgradeLuck")
+		end
+		if has(S.rollerTypes, "Pedestals") and attr("RollingPedestals") < Economy.MaxNumberOfRollingPedestals then
+			add("Rolling pedestal", function()
+				return Economy.GetPedestalUpgradePriceCents(attr("RollingPedestals"))
+			end, board, 0, "UpgradePedestals")
+		end
+		if has(S.rollerTypes, "Auto Roller") and unlocked("AutoRoller") then
+			add("Auto Roller speed", function()
+				return Unlocks.AutoRoller.PriceCentsForLevel(attr("AutoRollLevel"))
+			end, board, 0, "AutoRollUpgradeSpeed")
+		end
+	end
+	if S.upFloors then
+		for _, floor in own.Floors:GetChildren() do
+			local number = tonumber(floor:GetAttribute("FloorNumber"))
+			if number and (has(S.floorPicks, "All") or has(S.floorPicks, "Floor " .. number)) then
+				local target = floor:FindFirstChild("UpgradeBoard") or floor
+				if has(S.floorTypes, "Scan Speed") then
+					add("Floor " .. number .. " scan speed", function()
+						return Economy.CalculateScanSpeedUpgradePriceCents(floor:GetAttribute("ScanSpeedLevel"), number)
+					end, target, 4, "UpgradeFloor", number, "ScanSpeed")
+				end
+				if has(S.floorTypes, "Scan Yield") then
+					add("Floor " .. number .. " scan yield", function()
+						local yield = floor:GetAttribute("ScanYieldLevel")
+						return if under(yield, S.yieldLimit) then Economy.CalculateScanYieldUpgradePriceCents(yield, number) else nil
+					end, target, 4, "UpgradeFloor", number, "ScanYield")
+				end
+			end
+		end
+	end
+	local packager = own:FindFirstChild("CardPackager")
+	if S.upPackager and packager and unlocked("CardPackager") then
+		add("Packager", function()
+			return if under(packager:GetAttribute("PackLevel"), S.packLimit) then packager:GetAttribute("PackUpgradePriceCents") else nil
+		end, findPrompt(packager, "PackLoad"), 4, "PackagerUpgrade")
+	end
+	if #options == 0 then
+		return "Everything you picked is at its limit"
+	end	return buyCheapest(options)
+end)
+
+local function ownSlots(): { any }
+	local own = base()
+	local list: { any } = {}
+	if own then
+		for _, slot in Tags:GetTagged("CardSlot") do
+			if slot:IsDescendantOf(own) then
+				table.insert(list, slot)
+			end
+		end
+	end
+	return list
+end
+
+-- Price and level count of the next upgrade step for a slot, or nil when it should be left alone.
+local function nextUpgrade(slot: any): (any, number)
+	local name = slot:GetAttribute("CardName")
+	local level = tonumber(slot:GetAttribute("CardLevel")) or 1
+	if not name or name == "" or level >= S.cardLevel or not rarityIn(S.pickUpgrade, name) then
+		return nil, 0
+	end
+	local count = math.min(tonumber(S.upgradeAmount:match("%d+")) or 1, S.cardLevel - level)
+	local total: any = "0"
+	for step = 0, count - 1 do
+		local price = Cards.GetUpgradePriceCents(name, level + step)
+		if not price then
+			return nil, 0
+		end
+		total = Money.Add(total, price)
+	end
+	return total, count
+end
+
+local function upgradeSlot(slot: any, count: number): any
+	return act("UpgradeCard", slot:GetAttribute("Floor"), slot:GetAttribute("SlotIndex"), count)
+end
+
+-- Upgrades one card, then any others within arm's reach of where you stand.
+local function upgradeNear(slot: any): any
+	local _, count = nextUpgrade(slot)
+	local first = upgradeSlot(slot, math.max(1, count))
+	if not first.success then
+		return first
+	end
+	for _ = 1, if S.upgradeAmount == "1x" then 3 else 1 do
+		for _, other in ownSlots() do
+			local price, levels = nextUpgrade(other)
+			local spot = positionOf(findPrompt(other, "Slot") or other)
+			if price and spot and distance(spot) < 14 and afford(price) then
+				upgradeSlot(other, levels)
+				task.wait(0.1)
+			end
+		end
+	end
+	return first
+end
+
+worker("upgradeCards", "Upgrade Cards", 0.4, function()
+	local options: { any } = {}
+	for _, slot in ownSlots() do
+		local price = nextUpgrade(slot)
+		if price then
+			table.insert(options, {
+				id = Cards.GetDisplayName(slot:GetAttribute("CardName")) .. " (floor " .. slot:GetAttribute("Floor")
+					.. ", slot " .. slot:GetAttribute("SlotIndex") .. ")",
+				price = price,
+				run = function()
+					return doAt(findPrompt(slot, "Slot") or slot, function()
+						return upgradeNear(slot)
+					end)
+				end,
+			})
+		end
+	end
+	return if #options > 0 then buyCheapest(options) else "Cards are at your level limit"
+end)
+
+worker("expand", "Expand Base", 1.5, function()
+	local own = base()
+	if not own then
+		return "Waiting for your base"
+	end
+	local options: { any } = {}
+	local open: { [number]: number } = {}
+	local slots = ownSlots()
+	for _, slot in slots do
+		if slot:GetAttribute("Unlocked") == true then
+			local floor = slot:GetAttribute("Floor")
+			open[floor] = (open[floor] or 0) + 1
+		end
+	end
+	if has(S.expandTypes, "Card Slots") then
+		for _, slot in slots do
+			local floor, index = slot:GetAttribute("Floor"), slot:GetAttribute("SlotIndex")
+			if slot:GetAttribute("Unlocked") ~= true and floor and index then
+				table.insert(options, {
+					id = "Slot " .. index .. " on floor " .. floor,
+					price = Economy.GetCardSlotPriceCents(floor, open[floor] or 0),
+					run = function()
+						return actAt(findPrompt(slot, "Slot") or slot, "BuySlot", floor, index)
+					end,
+				})
+			end
+		end
+	end
+	local top = attr("MaxFloorUnlocked")
+	if has(S.expandTypes, "Floors") and top < Economy.MaxFloorNumber and (open[top] or 0) >= Economy.CardSlotsPerFloor then
+		table.insert(options, {
+			id = "Floor " .. (top + 1),
+			price = Economy.GetFloorPriceCents(top + 1),
+			run = function()
+				return actAt(own:FindFirstChild("UnlockFloorBoard"), "UnlockFloor")
+			end,
+		})
+	end
+	if has(S.expandTypes, "Machines") then
+		for _, item in Unlocks.List do
+			local object = Unlocks.Find(own, item)
+			if object and item.Floor <= top and not unlocked(item.Id) then
+				table.insert(options, {
+					id = item.Name,
+					price = object:GetAttribute("UnlockPriceCents") or Unlocks.GetPriceCents(item.Id),
+					run = function()
+						local fired = firePrompt(findPrompt(object, "Unlock"))
+						if fired and fired.reason == "Later" then
+							return fired
+						end
+						task.wait(1)
+						return { success = unlocked(item.Id) }
+					end,
+				})
+			end
+		end
+	end
+	return buyCheapest(options)
+end)
+
+-------- grade, fuse, craft
+
+local function allCards(): { any }
+	local list = stacks()
+	local placed = act("PlacedCards")
+	for _, card in placed.placed or {} do
+		table.insert(list, card)
+	end
+	return list
+end
+
+local function income(stack: any): number
+	local ok, value = pcall(function()
+		return Money.ToApproxDollars(Cards.GetIncomePerSecondCents(stack.Name, stack.Level))
+	end)
+	return if ok then tonumber(value) or 0 else 0
+end
+
+worker("grade", "Auto Grade", 1.1, function()
+	if not unlocked("Grader") then
+		return "Unlock the Grader first"
+	end
+	local crystals = S.gradePay == "Crystals"
+	if crystals and attr("Crystals") < Grades.CrystalCost then
+		return "Out of crystals"
+	end
+	local best, score = nil :: any, -1
+	for _, stack in allCards() do
+		local card = Cards.GetCard(stack.Name)
+		if card
+			and has(S.pickGrade, card.rarity)
+			and Grades.Rank(stack.Grade) < Grades.Rank(S.gradeTarget)
+			and (crystals or afford(Grades.CashCostCents(card)))
+		then
+			local value = income(stack)
+			if value > score then
+				best, score = stack, value
+			end
+		end
+	end
+	if not best then
+		return "No card to grade right now"
+	end
+	local own = base()
+	local result = actAt(findPrompt(own and own:FindFirstChild("Grader"), "Grade"), "GradeCard", best.Id, crystals)
+	if result.success then
+		return Cards.GetDisplayName(best.Name) .. ": rolled " .. tostring(result.grade)
+	end
+	task.wait(4)
+	return "Grader refused: " .. tostring(result.reason)
+end)
+
+worker("fuse", "Auto Fuse", 3, function()
+	if not unlocked("Fuser") then
+		return "Unlock the Fuser first"
+	end
+	for _, stack in stacks() do
+		local card = Cards.GetCard(stack.Name)
+		local tier = Fuse.Next(stack.Fusion)
+		local id = "fuse" .. tostring(stack.Id)
+		-- a full set of copies is always a 100% fuse
+		if card and tier and tier.Rank <= Fuse.Rank((S.fuseTier:gsub(" ", "")))
+			and stack.Favorite ~= true and not stack.Trait and not stack.Trait2
+			and (tonumber(stack.Quantity) or 0) >= tier.MaxCards and ready(id)
+		then
+			local own = base()
+			local batch = Fuse.Batch(card, stack)
+			if batch and not afford(batch.priceCents) then
+				batch = nil
+			end
+			if batch or afford(Fuse.CostCents(card, stack.Fusion)) then
+				local extras: { any } = {}
+				if not batch then
+					for _ = 1, tier.MaxCards - 1 do
+						table.insert(extras, stack.Id)
+					end
+				end
+				local result = actAt(findPrompt(own and own:FindFirstChild("Fuser"), "Fuse"), "FuseStart", stack.Id, extras, batch)
+				if settle(id, result, 30) then
+					return "Fused " .. Cards.GetDisplayName(stack.Name) .. " to " .. tier.Label
+				end
+				return "Fuser refused: " .. tostring(result.reason)
+			end
+		end
+	end
+	return "No full set to fuse"
+end)
+
+local recipes: { any } = {}
+for name in Craft.Recipes do
+	table.insert(recipes, { name = name, value = income({ Name = name, Level = 1 }) })
+end
+table.sort(recipes, function(a, b)
+	return a.value > b.value
+end)
+
+worker("craft", "Auto Craft", 5, function()
+	if not unlocked("Crafter") then
+		return "Unlock the Crafter first"
+	end
+	local own = base()
+	local crafter = findPrompt(own and own:FindFirstChild("Crafter"), "Craft")
+	local making = LP:GetAttribute("CraftCard") or ""
+	if making ~= "" then
+		local left = attr("CraftEndsAt") - serverNow()
+		if left > 0 then
+			return Cards.GetDisplayName(making) .. " in " .. Boss.FormatClock(left)
+		end
+		local result = actAt(crafter, "CraftClaim")
+		if result.success then
+			report("Craft finished", Cards.GetDisplayName(making), 0x5FB8B6)
+		end
+		return "Claimed " .. Cards.GetDisplayName(making)
+	end
+	local list = stacks()
+	table.sort(list, function(a, b)
+		return (tonumber(a.Level) or 1) < (tonumber(b.Level) or 1)
+	end)
+	for _, recipe in recipes do
+		local ids: { any } = {}
+		local complete = true
+		for card, need in Craft.Needs(Craft.Get(recipe.name)) do
+			for _, stack in list do
+				if stack.Name == card and stack.Favorite ~= true then
+					local take = math.min(need, tonumber(stack.Quantity) or 0)
+					for _ = 1, take do
+						table.insert(ids, stack.Id)
+					end
+					need -= take
+				end
+			end
+			if need > 0 then
+				complete = false
+				break
+			end
+		end
+		if complete and ready("craft" .. recipe.name) then
+			if settle("craft" .. recipe.name, actAt(crafter, "CraftBegin", recipe.name, ids), 60) then
+				return "Crafting " .. Cards.GetDisplayName(recipe.name)
+			end
+		end
+	end
+	return "No complete recipe"
+end)
+
+-------- teams
+
+local teams: { [string]: { any } } = {}
+
+local function pickTeam(key: string, list: { any }, size: number): { any }
+	local free: { [any]: number } = {}
+	for _, card in list do
+		free[card.Ref] = tonumber(card.TowerFree) or tonumber(card.Quantity) or 1
+	end
+	local saved = teams[key]
+	if not S.bestTeam and saved then
+		local left = table.clone(free)
+		local valid = #saved > 0
+		for _, ref in saved do
+			left[ref] = (left[ref] or 0) - 1
+			valid = valid and left[ref] >= 0
+		end
+		if valid then
+			return saved
+		end
+	end
+	local sorted = table.clone(list)
+	table.sort(sorted, function(a, b)
+		return (tonumber(a.DMG) or 0) * (tonumber(a.HP) or 0) > (tonumber(b.DMG) or 0) * (tonumber(b.HP) or 0)
+	end)
+	local team: { any } = {}
+	for _, card in sorted do
+		for _ = 1, math.min(free[card.Ref], size - #team) do
+			table.insert(team, card.Ref)
+		end
+	end
+	teams[key] = team
+	return team
+end
+
+-- Same pacing as the game's own fight playback.
+local function fightTime(turns: any): number
+	local count = if type(turns) == "table" then #turns else 6
+	return math.max(1, (0.9 + count * 0.6) / math.clamp(count / 12, 1.35, 3))
+end
+
+worker("tower", "Infinity Tower", 1, function()
+	local roster = act("TowerRoster")
+	if not roster.success then
+		return "Loading the tower"
+	end
+	local floor = tonumber(roster.floor) or 1
+	local team = if floor == 1 then pickTeam("tower", roster.cards, Boss.TeamSize) else {}
+	if floor == 1 and #team == 0 then
+		return "No cards for a team"
+	end
+	local record = attr("TowerBest")
+	local result = actSky(nil, "TowerFight", team, floor)
+	while alive and S.tower and result.success do
+		activity.tower = "Floor " .. tostring(result.floor)
+		task.wait(fightTime(result.turns))
+		if not result.won or result.complete then
+			local reached = if result.won then result.floor else result.floor - 1
+			if reached > record then
+				report("New best tower floor", "Cleared floor " .. reached, 0xC9A227)
+			end
+			report("Tower run ended", "Reached floor " .. tostring(result.floor), 0x5FB8B6)
+			task.wait(3)
+			return "Run ended on floor " .. tostring(result.floor)
+		end
+		local nextFloor = result.floor + 1
+		for _ = 1, 8 do
+			result = act("TowerFight", {}, nextFloor)
+			if result.reason ~= "TooFast" then
+				break
+			end
+			task.wait(0.6)
+		end
+	end
+	task.wait(4)
+	return "Tower: " .. tostring(result.reason or "stopped")
+end)
+
+local rerolling: any = nil
+
+worker("trait", "Trait Rerolls", 0.7, function()
+	local _, _, cost = TraitSlots.Plan(LP:GetAttribute("HasSecondTraitSlot") == true, rerolling and rerolling.TraitLock)
+	if attr("TraitCrystals") < cost then
+		rerolling = nil
+		return "Out of trait crystals"
+	end
+	local function done(card: any): boolean
+		return has(S.traitTargets, card.Trait) or has(S.traitTargets, card.Trait2)
+	end
+	if #S.traitTargets == 0 then
+		return "Pick at least one trait to stop on"
+	end
+	if not rerolling or done(rerolling) then
+		rerolling = nil
+		local list = act("TowerRoster").cards or {}
+		table.sort(list, function(a, b)
+			return (tonumber(a.DMG) or 0) * (tonumber(a.HP) or 0) > (tonumber(b.DMG) or 0) * (tonumber(b.HP) or 0)
+		end)
+		local chosen: { any } = {}
+		for _, card in list do
+			if rarityIn(S.pickReroll, card.Name) then
+				table.insert(chosen, card)
+			end
+		end
+		list = chosen
+		for index = 1, math.min(S.traitCards, #list) do
+			if not done(list[index]) then
+				rerolling = list[index]
+				break
+			end
+		end
+		if not rerolling then
+			task.wait(10)
+			return "Your chosen cards have the traits you want"
+		end
+		_, _, cost = TraitSlots.Plan(LP:GetAttribute("HasSecondTraitSlot") == true, rerolling.TraitLock)
+	end
+	local card = rerolling
+	local result = actSky(nil, "TraitRoll", {
+		Ref = card.Ref,
+		Name = card.Name,
+		Level = card.Level,
+		Grade = card.Grade,
+		Fusion = card.Fusion,
+		Trait = card.Trait,
+		Trait2 = card.Trait2,
+		TraitLock = card.TraitLock,
+		Cost = cost,
+	})
+	if result.success and result.card then
+		rerolling = result.card
+		return Cards.GetDisplayName(card.Name) .. ": " .. tostring(result.card.Trait)
+	end
+	rerolling = nil
+	task.wait(4)
+	return "Reroll refused: " .. tostring(result.reason)
+end)
+
+local function bossMap(name: string): { [any]: any }
+	return decode(LP:GetAttribute(name))
+end
+
+worker("boss", "Boss Fight", 5, function()
+	local window = Boss.Window()
+	local target = Boss.BossForWindow(window)
+	local state = Boss.FightState(window, attr("BossFightWindow"), tonumber(bossMap("BossFightKilled")[target.Id]) or 0, attr("BossTickets"))
+	local clock = Boss.FormatClock(Boss.SecondsLeft())
+	if state == "Defeated" then
+		return "Beaten, next boss in " .. clock
+	end
+	if state == "NoTicket" or (state == "Ticket" and not S.bossTickets) then
+		return "Next free fight in " .. clock
+	end
+	local roster = act("BossFightRoster")
+	local team = if roster.success then pickTeam("boss", roster.cards, Boss.TeamSize) else {}
+	if #team == 0 then
+		return "No cards for a team"
+	end
+	local result = actSky(nil, "BossFightStart", team, window)
+	if result.success then
+		report("Boss fight", "Fought " .. Cards.GetDisplayName(target.Card), 0xC4283F)
+		task.wait(5)
+		return "Fought " .. Cards.GetDisplayName(target.Card)
+	end
+	task.wait(20)
+	return "Boss: " .. tostring(result.reason)
+end)
+
+worker("bossShop", "Boss Shop", 10, function()
+	local fragments = bossMap("BossFragments")
+	for _, target in Boss.Bosses do
+		local owned = tonumber(fragments[target.Id]) or 0
+		for _, item in target.Shop do
+			local id = "shop" .. target.Id .. item.Id
+			if has(S.bossItems, item.Id) and owned >= item.Price and ready(id) then
+				if settle(id, actSky(nil, "BossShopBuy", target.Id, item.Id), 120) then
+					return "Bought " .. item.Id .. " from " .. Cards.GetDisplayName(target.Card)
+				end
+			end
+		end
+	end
+	return "Saving fragments"
+end)
+
+local runId: any = nil
+
+worker("dungeon", "Dungeon", 4, function()
+	local castle = RS:FindFirstChild("InfinityCastle")
+	local remote = castle and castle:FindFirstChild("Run") :: any
+	local id = LP:GetAttribute("DungeonRunId")
+	if LP:GetAttribute("DungeonActive") or id then
+		if remote and id and id ~= runId then
+			runId = id
+			task.wait(3)
+			remote:FireServer("AutoRetry", true)
+		end
+		if S.dungeonFarm and remote and id and LP:GetAttribute("DungeonActive") then
+			-- the game's own Hide button: the run continues while you are back at base
+			local gui = LP:FindFirstChildOfClass("PlayerGui")
+			local limit = os.clock() + 25
+			while gui and not gui:GetAttribute("CastleMounted") and os.clock() < limit do
+				task.wait(0.5)
+			end
+			task.wait(2)
+			remote:FireServer("Hide", id)
+			task.wait(4)
+			if not LP:GetAttribute("DungeonActive") and LP:GetAttribute("AtSkyIsland") then
+				act("Teleport", "Home")
+			end
+		end
+		return if LP:GetAttribute("DungeonActive") then "In the dungeon" else "Running while you farm"
+	end
+	local roster = act("TowerRoster")
+	if not roster.success then
+		return "Loading your cards"
+	end
+	local list: { any } = {}
+	for _, card in roster.cards do
+		if Dungeon.CanUse(card.Name) then
+			local free = Dungeon.FreeCopies(tonumber(card.Quantity) or 1, card.Ref, card.Name, roster.team)
+			if free > 0 then
+				local copy = table.clone(card)
+				copy.TowerFree = nil
+				copy.Quantity = free
+				table.insert(list, copy)
+			end
+		end
+	end
+	local team = pickTeam("dungeon", list, Dungeon.TeamSize)
+	if #team < Dungeon.MinTeam then
+		return "Needs a " .. Dungeon.MinRarity .. " card or better"
+	end
+	local result = actSky(Dungeon.StationPosition, "DungeonStart", Dungeon.Dungeons[1].Id, team)
+	if result.success then
+		report("Dungeon started", Dungeon.Dungeons[1].Name, 0x5FB8B6)
+		return "Entering the dungeon"
+	end
+	task.wait(15)
+	return "Dungeon: " .. tostring(result.reason)
+end)
+
+worker("summon", "Summon", 3, function()
+	local tickets = attr(Summon.TicketAttribute)
+	if tickets < Summon.TicketsPerSummon then
+		return tickets .. "/" .. Summon.TicketsPerSummon .. " tickets"
+	end
+	local enough = tickets >= Summon.TicketsPerSummon * 10
+	if S.summonAmount == "10x" and not enough then
+		return tickets .. "/" .. Summon.TicketsPerSummon * 10 .. " tickets"
+	end
+	local count = if enough and S.summonAmount ~= "1x" then 10 else 1
+	local result = actSky(Summon.StationPosition, Summon.Actions.Roll, count, Summon.Window(serverNow()))
+	if result.success then
+		local names: { string } = {}
+		for _, card in result.cards or {} do
+			table.insert(names, Cards.GetDisplayName(if type(card) == "table" then card.Name or card.name else card) or "?")
+		end
+		report("Summoned", table.concat(names, ", "), 0xC9A227)
+		return "Summoned " .. count
+	end
+	task.wait(15)
+	return "Summon: " .. tostring(result.reason)
+end)
+
+-------- rewards, boosts, events
+
+worker("rewards", "Claim Rewards", 30, function()
+	local claimed = 0
+	local function claim(...)
+		if (act :: any)(...).success then
+			claimed += 1
+		end
+		task.wait(0.4)
+	end
+	local rewards = act("GetRewards")
+	if rewards.success then
+		local daily, playtime = rewards.Daily, rewards.Playtime
+		if daily and has(S.rewardKinds, "Daily Reward") and daily.NextAt <= daily.ServerTime then
+			claim("ClaimDaily")
+		end
+		if playtime and has(S.rewardKinds, "Playtime Rewards") then
+			local played = playtime.ServerTime - playtime.StartedAt
+			for _, reward in playtime.Rewards do
+				if not reward.Claimed and reward.UnlockAt <= played then
+					claim("ClaimAllPlaytime")
+					break
+				end
+			end
+		end
+	end
+	local quests = if has(S.rewardKinds, "Quests") then act("GetQuests") else {}
+	for tab, data in quests.state or {} do
+		for _, quest in data.Quests or {} do
+			if quest.Done and not quest.Claimed then
+				claim("ClaimAllQuests", tab)
+				break
+			end
+		end
+	end
+	if has(S.rewardKinds, "Group Reward") and LP:GetAttribute("FreeRewardClaimed") == false and ready("free") then
+		settle("free", act("ClaimFreeReward"), 600)
+	end
+	return if claimed > 0 then "Claimed " .. claimed else "Nothing ready"
+end)
+
+local boostNames = {
+	Money2x = "Boost_Money2x",
+	RollSpeed2x = "Boost_RollSpeed2x",
+	Money = "Boost_TowerMoney",
+	RollSpeed = "Boost_TowerRollSpeed",
+	Luck = "Boost_TowerLuck",
+}
+
+local boostGroups = {
+	Money2x = "Money",
+	Money = "Money",
+	RollSpeed2x = "Roll Speed",
+	RollSpeed = "Roll Speed",
+	Luck = "Luck",
+}
+
+worker("boosts", "Use Boosts", 10, function()
+	local function running(kind: string): boolean
+		local value = attr(boostNames[kind])
+		-- a small number is seconds left, a large one is an end time
+		return value > 0 and (value < 1e6 or value > serverNow())
+	end
+	local active: { [string]: boolean } = {}
+	for kind, group in boostGroups do
+		active[group] = active[group] or running(kind)
+	end
+	local usable: { any } = {}
+	for _, owned in Items.Owned(LP) do
+		local kind = owned.Item.Kind
+		if kind and boostNames[kind] and has(S.boostKinds, boostGroups[kind]) and not running(kind) then
+			table.insert(usable, owned.Item)
+			active[boostGroups[kind]] = true
+		end
+	end
+	local used: { string } = {}
+	for _, item in usable do
+		local group = boostGroups[item.Kind]
+		local partner = if group == "Luck" then "Roll Speed" elseif group == "Roll Speed" then "Luck" else nil
+		local alone = S.boostTogether and partner and not active[partner]
+		if not alone and ready("boost" .. item.Kind) and settle("boost" .. item.Kind, act("UseItem", item.Id, 1), 30) then
+			blocked["boost" .. item.Kind] = os.clock() + 15
+			table.insert(used, item.Name)
+			task.wait(0.3)
+		end
+	end
+	return if #used > 0 then "Used " .. table.concat(used, ", ") else "Boosts running or none to use"
+end)
+local voted: any = nil
+
+worker("dragon", "Dragon Vote", 1, function()
+	local state = RS:FindFirstChild("DragonEvent")
+	if not state then
+		return "No event here"
+	end
+	if state:GetAttribute("Phase") ~= "Vote" then
+		voted = nil
+		return "Waiting for the next vote"
+	end
+	if voted ~= S.dragonVote then
+		voted = S.dragonVote;
+		(Remotes:FindFirstChild("DragonEventVote") :: any):FireServer(S.dragonVote)
+	end
+	return "Voted " .. S.dragonVote
+end)
+
+worker("cutscenes", "Skip Cutscenes", 1, function()
+	if LP:GetAttribute("CutscenesEnabled") ~= false then
+		LP:SetAttribute("CutscenesEnabled", false)
+	end
+	return "On"
+end)
+
+---------------------------------------------------------------- performance
+
+local originals: { any } = {}
+local potatoSignal: RBXScriptConnection? = nil
+
+local function strip(item: Instance)
+	local object = item :: any
+	local property, value
+	if item:IsA("ParticleEmitter") or item:IsA("Trail") or item:IsA("Beam") or item:IsA("Light")
+		or item:IsA("PostEffect") or item:IsA("Smoke") or item:IsA("Fire") or item:IsA("Sparkles")
+	then
+		property, value = "Enabled", false
+	elseif item:IsA("BasePart") and not item:IsA("Terrain") then
+		property, value = "Material", Enum.Material.SmoothPlastic
+	end
+	if property and object[property] ~= value then
+		table.insert(originals, { object, property, object[property] })
+		object[property] = value
+	end
+end
+
+local function setPotato(on: boolean)
+	if potatoSignal then
+		potatoSignal:Disconnect()
+		potatoSignal = nil
+	end
+	if on then
+		table.insert(originals, { Lighting, "GlobalShadows", Lighting.GlobalShadows })
+		Lighting.GlobalShadows = false
+		potatoSignal = workspace.DescendantAdded:Connect(function(item)
+			pcall(strip, item)
+		end)
+		task.spawn(function()
+			local list = workspace:GetDescendants()
+			table.move(Lighting:GetDescendants(), 1, #Lighting:GetDescendants(), #list + 1, list)
+			for index, item in list do
+				if not alive or not S.potato then
+					return
+				end
+				pcall(strip, item)
+				if index % 1500 == 0 then
+					task.wait()
+				end
+			end
+		end)
+	else
+		for index = #originals, 1, -1 do
+			local entry = originals[index]
+			pcall(function()
+				entry[1][entry[2]] = entry[3]
+			end)
+		end
+		table.clear(originals)
+	end
+end
+
+local host = (gethui and gethui()) or game:GetService("CoreGui")
+
+local blackGui = Instance.new("ScreenGui")
+blackGui.Name = "AzazelBlack"
+blackGui.IgnoreGuiInset = true
+blackGui.ResetOnSpawn = false
+blackGui.DisplayOrder = -100002
+blackGui.Enabled = false
+local blackFrame = Instance.new("Frame")
+blackFrame.Size = UDim2.fromScale(1, 1)
+blackFrame.BackgroundColor3 = Color3.new(0, 0, 0)
+blackFrame.BorderSizePixel = 0
+blackFrame.Parent = blackGui
+blackGui.Parent = host
+
+local function setBlack(on: boolean)
+	blackGui.Enabled = on
+	pcall(function()
+		Run:Set3dRenderingEnabled(not on)
+	end)
+end
+
+local function applyFps()
+	if S.fps then
+		setfpscap(S.fpsCap)
+	end
+end
+
+---------------------------------------------------------------- theme, taken from the picture
+
+local hex = Color3.fromHex
+local INK, NIGHT, CRIMSON, SKY, TEAL, GOLD, GRASS, PAPER =
+	hex("0A0709"), hex("1B0E14"), hex("C4283F"), hex("E0503F"), hex("5FB8B6"), hex("C9A227"), hex("2F9E6B"), hex("F3E9E1")
+
+---------------------------------------------------------------- live status window
+
+local statusGui = Instance.new("ScreenGui")
+statusGui.Name = "AzazelStatus"
+statusGui.ResetOnSpawn = false
+statusGui.DisplayOrder = 5
+statusGui.Enabled = false
+
+local panel = Instance.new("Frame")
+panel.Position = UDim2.new(1, -290, 0, 90)
+panel.Size = UDim2.fromOffset(270, 0)
+panel.AutomaticSize = Enum.AutomaticSize.Y
+panel.BackgroundColor3 = INK
+panel.BackgroundTransparency = 0.12
+panel.Active = true
+panel.Parent = statusGui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 12)
+local border = Instance.new("UIStroke")
+border.Thickness = 1.5
+border.Color = Color3.new(1, 1, 1)
+border.Parent = panel
+local borderColors = Instance.new("UIGradient")
+borderColors.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, CRIMSON),
+	ColorSequenceKeypoint.new(0.55, TEAL),
+	ColorSequenceKeypoint.new(1, GOLD),
+})
+borderColors.Rotation = 20
+borderColors.Parent = border
+local padding = Instance.new("UIPadding")
+padding.PaddingTop, padding.PaddingBottom = UDim.new(0, 10), UDim.new(0, 12)
+padding.PaddingLeft, padding.PaddingRight = UDim.new(0, 12), UDim.new(0, 12)
+padding.Parent = panel
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 6)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = panel
+
+local function line(order: number, size: number, color: Color3, font: Enum.Font): TextLabel
+	local label = Instance.new("TextLabel")
+	label.LayoutOrder = order
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.new(1, 0, 0, 0)
+	label.AutomaticSize = Enum.AutomaticSize.Y
+	label.TextWrapped = true
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextSize = size
+	label.TextColor3 = color
+	label.Font = font
+	label.Text = ""
+	label.Parent = panel
+	return label
+end
+
+local statusTitle = line(1, 17, SKY, Enum.Font.GothamBold)
+statusTitle.Text = "Azazel"
+local statusStats = line(2, 13, PAPER, Enum.Font.Gotham)
+local statusEvents = line(3, 13, TEAL, Enum.Font.Gotham)
+local statusWork = line(4, 12, PAPER, Enum.Font.Gotham)
+statusGui.Parent = host
+
+local dragStart: Vector3?, panelStart: UDim2? = nil, nil
+connect(panel.InputBegan, function(input: InputObject)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragStart, panelStart = input.Position, panel.Position
+	end
+end)
+connect(UIS.InputEnded, function(input: InputObject)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragStart = nil
+	end
+end)
+connect(UIS.InputChanged, function(input: InputObject)
+	if dragStart and panelStart
+		and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch)
+	then
+		local delta = input.Position - dragStart
+		panel.Position = panelStart + UDim2.fromOffset(delta.X, delta.Y)
+	end
+end)
+
+local function refreshStatus()
+	statusStats.Text = summary()
+	local dragon = RS:FindFirstChild("DragonEvent")
+	statusEvents.Text = table.concat({
+		"Boss: " .. Cards.GetDisplayName(Boss.BossForWindow(Boss.Window()).Card) .. ", changes in " .. Boss.FormatClock(Boss.SecondsLeft()),
+		"Dragon: " .. tostring(dragon and dragon:GetAttribute("Phase") or "none"),
+		"Crystals " .. attr("Crystals") .. ", trait " .. attr("TraitCrystals") .. ", tickets " .. attr("SummonTickets"),
+		"Running for " .. Boss.FormatClock(os.clock() - started),
+	}, "\n")
+	local rows: { string } = {}
+	for _, job in workers do
+		if S[job.key] then
+			table.insert(rows, job.label .. ": " .. (activity[job.key] or "starting"))
+		end
+	end
+	statusWork.Text = if #rows > 0 then table.concat(rows, "\n") else "Nothing is switched on"
+end
+
+---------------------------------------------------------------- menu
+
+local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/download/1.6.65/main.lua"))() :: any
+
+WindUI:AddTheme({
+	Name = "Azazel",
+	Accent = NIGHT,
+	Dialog = hex("150B10"),
+	Outline = SKY,
+	Text = PAPER,
+	Placeholder = hex("A08D8C"),
+	Background = INK,
+	Button = hex("8E2236"),
+	Icon = TEAL,
+	Toggle = CRIMSON,
+	Slider = GOLD,
+	Checkbox = GRASS,
+	Primary = CRIMSON,
+	PanelBackground = hex("000000"),
+	PanelBackgroundTransparency = 0.55,
+	ElementBackground = hex("24141B"),
+	ElementBackgroundTransparency = 0.2,
+})
+
+local Window = WindUI:CreateWindow({
+	Title = "Azazel",
+	Icon = "flame",
+	Author = "Roll Anime Cards!",
+	Folder = "Azazel",
+	Size = UDim2.fromOffset(620, 480),
+	Theme = "Azazel",
+	SideBarWidth = 180,
+	HideSearchBar = false,
+	ScrollBarEnabled = true,
+	ToggleKey = Enum.KeyCode.RightShift,
+	Background = WindUI:Gradient({
+		["0"] = { Color = hex("4A0F1C"), Transparency = 0 },
+		["38"] = { Color = hex("1A0A11"), Transparency = 0 },
+		["72"] = { Color = hex("0B1A1C"), Transparency = 0 },
+		["100"] = { Color = hex("2A260C"), Transparency = 0 },
+	}, { Rotation = 30 }),
+	OpenButton = {
+		Title = "Azazel",
+		Icon = "flame",
+		CornerRadius = UDim.new(0, 14),
+		StrokeThickness = 2,
+		Color = ColorSequence.new(CRIMSON, TEAL),
+		OnlyMobile = false,
+		Enabled = true,
+		Draggable = true,
+	},
+})
+
+local function notify(title: string, text: string)
+	WindUI:Notify({ Title = title, Content = text, Duration = 4, Icon = "flame" })
+end
+
+local controls: { [string]: any } = {}
+local effects: { [string]: () -> () } = {
+	potato = function()
+		setPotato(S.potato)
+	end,
+	black = function()
+		setBlack(S.black)
+	end,
+	fps = function()
+		if S.fps then
+			applyFps()
+		else
+			setfpscap(240)
+		end
+	end,
+	fpsCap = applyFps,
+	status = function()
+		statusGui.Enabled = S.status
+	end,
+	cutscenes = function()
+		if not S.cutscenes then
+			LP:SetAttribute("CutscenesEnabled", true)
+		end
+	end,
+	dungeon = function()
+		runId = nil
+		if not S.dungeon and (LP:GetAttribute("DungeonActive") or LP:GetAttribute("DungeonRunId")) then
+			local castle = RS:FindFirstChild("InfinityCastle")
+			local remote = castle and castle:FindFirstChild("Run") :: any
+			if remote then
+				remote:FireServer("AutoRetry", false)
+			end
+		end
+	end,
+}
+
+effects.uiScale = function()
+	Window:SetUIScale(S.uiScale / 100)
+end
+effects.menuButton = function()
+	Window.IsOpenButtonEnabled = S.menuButton
+	Window.OpenButtonMain:Visible(S.menuButton and Window.Closed == true)
+end
+effects.onTop = function()
+	WindUI.ScreenGui.DisplayOrder = if S.onTop then 100000 else -99999
+	for _, gui in { WindUI.DropdownGui, WindUI.TooltipGui, WindUI.NotificationGui } do
+		gui.DisplayOrder = if S.onTop then 100001 else 0
+	end
+end
+effects.reexecute = function()
+	local flag = "Azazel/reexecute.txt"
+	if S.reexecute then
+		writefile(flag, "on")
+		if not env.AzazelQueued then
+			env.AzazelQueued = true
+			queueonteleport(string.format([[
+				repeat task.wait(1) until game:IsLoaded() and game:GetService("Players").LocalPlayer
+				if game.GameId == %d and isfile("Azazel/reexecute.txt") and isfile("azazel.luau") then
+					repeat task.wait(1) until game:GetService("Players").LocalPlayer:GetAttribute("DataLoaded")
+					loadstring(readfile("azazel.luau"))()
+				end
+			]], game.GameId))
+		end
+	elseif isfile(flag) then
+		delfile(flag)
+	end
+end
+
+connect(LP.Idled, function()
+	if S.antiAfk then
+		local user = game:GetService("VirtualUser")
+		user:CaptureController()
+		user:ClickButton2(Vector2.zero)
+	end
+end)
+
+local function change(key: string, value: any)
+	if S[key] == value then
+		return
+	end
+	S[key] = value
+	if effects[key] then
+		task.spawn(effects[key])
+	end
+end
+
+local function toggle(tab: any, key: string, title: string, desc: string?)
+	controls[key] = tab:Toggle({
+		Title = title,
+		Desc = desc,
+		Value = S[key],
+		Callback = function(value)
+			change(key, value == true)
+		end,
+	})
+end
+
+local function slider(tab: any, key: string, title: string, min: number, max: number, desc: string?)
+	controls[key] = tab:Slider({
+		Title = title,
+		Desc = desc,
+		Step = 1,
+		Value = { Min = min, Max = max, Default = S[key] },
+		Callback = function(value)
+			change(key, tonumber(value) or S[key])
+		end,
+	})
+end
+
+local function dropdown(tab: any, key: string, title: string, values: { any }, multi: boolean?, desc: string?)
+	controls[key] = tab:Dropdown({
+		Title = title,
+		Desc = desc,
+		Values = values,
+		Value = if multi then table.clone(S[key]) else S[key],
+		Multi = multi or false,
+		AllowNone = multi or false,
+		Callback = function(value)
+			change(key, if type(value) == "table" then table.clone(value) else value)
+		end,
+	})
+end
+
+local function button(tab: any, title: string, icon: string, fn: () -> ())
+	tab:Button({ Title = title, Icon = icon, Callback = fn })
+end
+
+local rarities = table.clone(Cards.Rarities)
+local gradeIds: { string } = {}
+for index, grade in Grades.Grades do
+	if index > 1 then
+		table.insert(gradeIds, grade.Id)
+	end
+end
+local traitIds: { string } = {}
+for _, trait in Tower.Traits do
+	table.insert(traitIds, trait.Id)
+end
+
+local tab = Window:Tab({ Title = "Home", Icon = "flame" })
+local homeStats = tab:Paragraph({ Title = "This session", Desc = "Loading" })
+local homeServer = tab:Paragraph({ Title = "Server", Desc = "Loading" })
+do
+	local Teleports = game:GetService("TeleportService")
+	local function hop(order: string)
+		notify("Server", "Looking for a server.")
+		local ok, list = pcall(function()
+			return decode(game:HttpGet("https://games.roblox.com/v1/games/" .. game.PlaceId
+				.. "/servers/Public?limit=100&excludeFullGames=true&sortOrder=" .. order)).data
+		end)
+		local choices: { any } = {}
+		for _, server in if ok and type(list) == "table" then list else {} do
+			if server.id ~= game.JobId and (tonumber(server.playing) or 0) < (tonumber(server.maxPlayers) or 0) then
+				table.insert(choices, server)
+			end
+		end
+		if #choices == 0 then
+			notify("Server", "Couldn't find another server. Try again in a minute.")
+			return
+		end
+		local choice = if order == "Asc" then choices[1] else choices[math.random(#choices)]
+		Teleports:TeleportToPlaceInstance(game.PlaceId, choice.id, LP)
+	end
+	tab:Section({ Title = "Server" })
+	button(tab, "Rejoin this server", "rotate-cw", function()
+		Teleports:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP)
+	end)
+	button(tab, "Join another server", "shuffle", function()
+		hop("Desc")
+	end)
+	button(tab, "Join the emptiest server", "users", function()
+		hop("Asc")
+	end)
+	button(tab, "Copy the server's job ID", "clipboard-copy", function()
+		setclipboard(game.JobId)
+		notify("Server", "Job ID copied.")
+	end)
+	button(tab, "Copy the console log", "terminal", function()
+		local lines: { string } = {}
+		for _, entry in game:GetService("LogService"):GetLogHistory() do
+			table.insert(lines, entry.message)
+		end
+		setclipboard(table.concat(lines, "\n"))
+		notify("Console", "Log copied. Check it for private details before sharing.")
+	end)
+end
+
+tab = Window:Tab({ Title = "Rolling", Icon = "dices" })
+tab:Section({ Title = "Roll and buy" })
+toggle(tab, "roll", "Auto Roll", "Walks to the lever and stays there between trips.")
+toggle(tab, "buy", "Auto Buy Cards", "Buys rolled cards that match the rules below.")
+dropdown(tab, "buyRarities", "Rarities to buy", rarities, true, "Pick as many as you like. Nothing is bought if none are picked.")
+toggle(tab, "buyNewOnly", "Only buy cards I haven't found")
+toggle(tab, "buyBetter", "Only buy better than placed", "Buys when a slot is free or the card earns more than your weakest placed one.")
+dropdown(tab, "alwaysBuy", "Always buy these rarities", rarities, true, "Bought even if they fail the rules above.")
+toggle(tab, "stopRoll", "Stop rolling if I can't afford a card", "Holds a card that matches your rules until you can buy it.")
+slider(tab, "holdMinutes", "Longest wait (minutes)", 0, 240, "Skips cards your income can't reach in this time. 0 waits for any card.")
+toggle(tab, "holdSave","Save up while stopped", "Pauses upgrades and other spending until the card is bought.")
+toggle(tab, "cutscenes", "Auto Skip Cutscenes")
+tab:Section({ Title = "Spending" })
+slider(tab, "reserve", "Cash to keep (%)", 0, 95, "Applies to every feature that spends cash.")
+tab:Section({ Title = "Walking" })
+toggle(tab, "walk", "Walk when too far", "Remote is tried first. Only the sky island uses the game's travel button.")
+slider(tab, "walkGap", "Seconds between trips", 0, 120, "Only while Auto Roll is on, so rolling isn't interrupted all the time.")
+
+tab = Window:Tab({ Title = "Base", Icon = "house" })
+tab:Section({ Title = "Income" })
+toggle(tab, "collect", "Auto Collect & Sell")
+slider(tab, "binMin", "Cards in the bin before a trip", 1, 1000)
+slider(tab, "collectEvery", "Collect every (seconds)", 0, 300, "0 collects as soon as the bin has enough cards.")
+toggle(tab, "pack", "Pack cards before selling", "Bin, packager, then sell table. Sells loose cards until the packager is unlocked.")
+tab:Section({ Title = "Upgrades" })
+toggle(tab, "upgrade", "Auto Upgrade", "Main switch. Buys the cheapest upgrade you allow below.")
+toggle(tab, "upgradeCards", "Auto Upgrade Cards")
+dropdown(tab, "pickUpgrade", "Rarities to upgrade", rarities, true)
+dropdown(tab, "upgradeAmount", "Levels at a time", { "1x", "5x", "10x", "25x" })
+slider(tab, "cardLevel", "Card level limit", 2, 200)
+tab:Section({ Title = "Roller upgrades" })
+toggle(tab, "upRoller", "Upgrade the roller")
+dropdown(tab, "rollerTypes", "Roller parts", { "Luck", "Pedestals", "Auto Roller" }, true)
+slider(tab, "luckLimit", "Luck level limit", 0, 200, "0 means no limit.")
+tab:Section({ Title = "Floor upgrades" })
+toggle(tab, "upFloors", "Upgrade floors")
+local floorNames = { "All" }
+for number = 1, Economy.MaxFloorNumber do
+	table.insert(floorNames, "Floor " .. number)
+end
+dropdown(tab, "floorPicks", "Which floors", floorNames, true)
+dropdown(tab, "floorTypes", "Floor parts", { "Scan Speed", "Scan Yield" }, true)
+slider(tab, "yieldLimit", "Scan yield level limit", 0, 200, "0 means no limit.")
+tab:Section({ Title = "Packager upgrades" })
+toggle(tab, "upPackager", "Upgrade the packager")
+slider(tab, "packLimit", "Packager level limit", 0, 100, "0 means no limit.")
+tab:Section({ Title = "Expansion" })
+toggle(tab, "expand", "Auto Expand Base")
+dropdown(tab, "expandTypes", "What to unlock", { "Card Slots", "Floors", "Machines" }, true)
+
+tab = Window:Tab({ Title = "Cards", Icon = "layers" })
+tab:Section({ Title = "Placement" })
+toggle(tab, "equip", "Auto Equip Best")
+dropdown(tab, "equipMode", "Sort by", { "Income", "Rarity" })
+toggle(tab, "showcase", "Auto Showcase Best Card", "Uses the spare card with the highest showcase boost.")
+tab:Section({ Title = "Grade, fuse and craft" })
+toggle(tab, "grade", "Auto Grade")
+dropdown(tab, "gradeTarget", "Stop at grade", gradeIds)
+dropdown(tab, "gradePay", "Pay with", { "Cash", "Crystals" })
+dropdown(tab, "pickGrade", "Rarities to grade", rarities, true)
+toggle(tab, "fuse", "Auto Fuse", "Only fuses full sets, which always succeed. Skips favorites.")
+dropdown(tab, "fuseTier", "Fuse up to", { "Shiny", "Gold Foil", "Rainbow" })
+toggle(tab, "craft", "Auto Craft","Makes the best recipe you have spare cards for. Skips favorites.")
+tab:Section({ Title = "Trash" })
+toggle(tab, "trash", "Auto Trash Spare Cards", "Permanent. Only level 1 cards with no grade, fusion, trait or favorite.")
+dropdown(tab, "trashRarities", "Rarities to trash", rarities, true)
+slider(tab, "trashKeep", "Copies to keep", 1, 50)
+toggle(tab, "trashIngredients", "Keep crafting ingredients")
+
+tab = Window:Tab({ Title = "Battle", Icon = "swords" })
+toggle(tab, "bestTeam", "Auto Equip Best Team", "Picks your strongest cards for the tower, boss and dungeon.")
+tab:Section({ Title = "Infinity Tower" })
+toggle(tab, "tower", "Auto Infinity Tower")
+toggle(tab, "trait", "Auto Reroll Traits", "Replaces the current trait until it lands on one you picked.")
+dropdown(tab, "traitTargets", "Traits to stop on", traitIds, true)
+dropdown(tab, "pickReroll", "Rarities to reroll", rarities, true)
+slider(tab, "traitCards", "Strongest cards to reroll", 1, 10, "Counted within the rarities above.")
+tab:Section({ Title = "Boss" })
+toggle(tab, "boss", "Auto Boss Fight")
+toggle(tab, "bossTickets", "Spend boss tickets", "Off means free fights only.")
+toggle(tab, "bossShop", "Auto Boss Shop")
+dropdown(tab, "bossItems", "Items to buy", { "Card", "Ticket", "Crystals", "Skip30m" }, true)
+tab:Section({ Title = "Dungeon" })
+toggle(tab, "dungeon", "Auto Dungeon", "Walking around your base pauses while you are inside.")
+toggle(tab, "dungeonFarm", "Farm base during dungeon", "Uses the game's Hide button, so the run continues while you are at base.")
+toggle(tab, "summon", "Auto Summon", "Spends the Castle Tickets you own.")
+dropdown(tab, "summonAmount", "Summon amount", { "Most I can", "1x", "10x" })
+
+tab = Window:Tab({ Title = "Rewards", Icon = "gift" })
+toggle(tab, "rewards", "Auto Claim Rewards", "Daily, playtime, quests and the free group reward.")
+dropdown(tab, "rewardKinds", "Rewards to claim", { "Daily Reward", "Playtime Rewards", "Quests", "Group Reward" }, true)
+toggle(tab, "boosts", "Auto Use Boosts", "Uses one of each kind when none is running.")
+dropdown(tab, "boostKinds", "Boosts to use", { "Roll Speed", "Money", "Luck" }, true)
+toggle(tab, "boostTogether", "Use luck and roll speed together", "Saves either one until you have both.")
+toggle(tab, "dragon", "Auto Vote Dragon Event")
+dropdown(tab, "dragonVote", "Vote for", { "Money", "Luck", "RollSpeed" })
+
+tab = Window:Tab({ Title = "Webhook", Icon = "bell" })
+toggle(tab, "webhook", "Discord Webhook")
+controls.webhookUrl = tab:Input({
+	Title = "Webhook URL",
+	Desc = "Saved in your configs, left out of exports.",
+	Placeholder = "https://discord.com/api/webhooks/...",
+	Value = "",
+	Callback = function(value)
+		S.webhookUrl = tostring(value or ""):gsub("%s", "")
+	end,
+})
+controls.pingId = tab:Input({
+	Title = "Ping user ID",
+	Desc = "Your Discord user ID, for a ping on every alert except session stats.",
+	Placeholder = "Leave empty for no ping",
+	Value = "",
+	Callback = function(value)
+		S.pingId = tostring(value or ""):gsub("%D", "")
+	end,
+})
+dropdown(tab, "alerts", "Alerts to send", {
+	"Rare cards rolled", "Cards bought", "New best tower floor", "Tower runs", "Boss fights", "Session stats", "Crafts", "Summons", "Dungeons",
+}, true)
+dropdown(tab, "webhookRarities", "Card rarities to report", rarities, true)
+slider(tab, "webhookMinutes", "Minutes between summaries", 5, 180)
+toggle(tab, "webhookName", "Include my username")
+tab:Button({
+	Title = "Send a test message",
+	Icon = "send",
+	Callback = function()
+		if validHook(S.webhookUrl) then
+			report("Azazel is connected", summary(), 0x2F9E6B, true)
+			notify("Webhook", "Test message queued.")
+		else
+			notify("Webhook", "Paste a full Discord webhook URL first.")
+		end
+	end,
+})
+
+tab = Window:Tab({ Title = "Performance", Icon = "gauge" })
+toggle(tab, "status", "Live Status Window", "Drag it anywhere.")
+toggle(tab, "potato", "Potato Mode", "Turns off effects, lights, shadows and materials.")
+toggle(tab, "black", "Black Screen", "Stops 3D rendering. The menu stays visible.")
+toggle(tab, "fps", "Limit FPS")
+slider(tab, "fpsCap", "FPS cap", 5, 240)
+
+tab = Window:Tab({ Title = "Menu", Icon = "settings" })
+toggle(tab, "antiAfk", "Anti-AFK", "Stops Roblox from kicking you after 20 idle minutes.")
+toggle(tab, "reexecute", "Run again after teleporting", "Runs azazel.luau from Real's workspace. Set a config to load automatically too.")
+controls.menuKey = tab:Keybind({
+	Title = "Key to show or hide the menu",
+	Value = S.menuKey,
+})
+toggle(tab, "menuButton", "Show a button when the menu is hidden")
+toggle(tab, "onTop", "Always on top", "Keeps this menu above other script menus.")
+slider(tab, "uiScale", "Menu size (%)", 50, 150)
+tab:Section({ Title = "Looks" })
+toggle(tab, "island", "Status island", "A small bar with FPS, ping and time. Drag it anywhere.")
+toggle(tab, "dim", "Dim the game behind the menu")
+slider(tab, "dimAmount", "Dim amount (%)", 10, 90)
+dropdown(tab, "weather", "Weather", { "Off", "Snow", "Rain", "Embers" })
+toggle(tab, "weatherMenuOnly", "Weather only while the menu is open")
+
+---------------------------------------------------------------- looks
+
+local looksGui = Instance.new("ScreenGui")
+looksGui.Name = "AzazelLooks"
+looksGui.IgnoreGuiInset = true
+looksGui.ResetOnSpawn = false
+looksGui.DisplayOrder = -100000
+looksGui.Parent = host
+
+local islandGui = Instance.new("ScreenGui")
+islandGui.Name = "AzazelIsland"
+islandGui.ResetOnSpawn = false
+islandGui.DisplayOrder = 6
+islandGui.Enabled = false
+islandGui.Parent = host
+
+do
+	local shade = Instance.new("Frame")
+	shade.Size = UDim2.fromScale(1, 1)
+	shade.BackgroundColor3 = INK
+	shade.BorderSizePixel = 0
+	shade.Visible = false
+	shade.Parent = looksGui
+
+	local pill = Instance.new("TextLabel")
+	pill.AnchorPoint = Vector2.new(0.5, 1)
+	pill.Position = UDim2.new(0.5, 0, 1, -120)
+	pill.Size = UDim2.fromOffset(230, 28)
+	pill.BackgroundColor3 = INK
+	pill.BackgroundTransparency = 0.12
+	pill.TextColor3 = PAPER
+	pill.TextSize = 13
+	pill.Font = Enum.Font.GothamMedium
+	pill.Active = true
+	pill.Parent = islandGui
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+	local edge = border:Clone()
+	edge.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	edge.Parent = pill
+
+	local from: Vector3?, origin: UDim2? = nil, nil
+	connect(pill.InputBegan, function(input: InputObject)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			from, origin = input.Position, pill.Position
+		end
+	end)
+	connect(UIS.InputEnded, function(input: InputObject)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			from = nil
+		end
+	end)
+	connect(UIS.InputChanged, function(input: InputObject)
+		if from and origin
+			and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch)
+		then
+			local delta = input.Position - from
+			pill.Position = origin + UDim2.fromOffset(delta.X, delta.Y)
+		end
+	end)
+
+	-- one small set of dots, reused for every kind of weather
+	local looks: { [string]: any } = {
+		Snow = { size = Vector2.new(4, 4), fall = 0.09, drift = 0.03, color = PAPER },
+		Rain = { size = Vector2.new(1, 14), fall = 0.9, drift = 0, color = TEAL },
+		Embers = { size = Vector2.new(3, 3), fall = -0.07, drift = 0.04, color = SKY },
+	}
+	local drops: { any } = {}
+	for _ = 1, 40 do
+		local dot = Instance.new("Frame")
+		dot.BorderSizePixel = 0
+		dot.Visible = false
+		dot.Parent = looksGui
+		Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+		table.insert(drops, { dot = dot, x = math.random(), y = math.random(), speed = 0.6 + math.random() * 0.8, phase = math.random() * 6 })
+	end
+
+	local shown: string? = nil
+	local frames, frameTime = 0, os.clock()
+	connect(Run.RenderStepped, function(step: number)
+		frames += 1
+		local look = if S.weatherMenuOnly and Window.Closed then nil else looks[S.weather]
+		local name = if look then S.weather else nil
+		if name ~= shown then
+			shown = name
+			for _, drop in drops do
+				drop.dot.Visible = look ~= nil
+				if look then
+					drop.dot.Size = UDim2.fromOffset(look.size.X, look.size.Y)
+					drop.dot.BackgroundColor3 = look.color
+					drop.dot.BackgroundTransparency = 0.25 + math.random() * 0.4
+				end
+			end
+		end
+		if look then
+			for _, drop in drops do
+				drop.y = (drop.y + look.fall * drop.speed * step) % 1
+				drop.dot.Position = UDim2.fromScale(drop.x + math.sin(os.clock() + drop.phase) * look.drift, drop.y)
+			end
+		end
+	end)
+
+	task.spawn(function()
+		local boundKey = S.menuKey
+		while alive do
+			shade.Visible = S.dim and not Window.Closed
+			shade.BackgroundTransparency = 1 - S.dimAmount / 100
+			local key = controls.menuKey.Value
+			if key and key ~= boundKey and pcall(function()
+				Window:SetToggleKey((Enum.KeyCode :: any)[key])
+			end) then
+				boundKey = key
+				S.menuKey = key
+			end
+			if os.clock() - frameTime >= 1 then
+				local fps = math.floor(frames / (os.clock() - frameTime) + 0.5)
+				local ping = math.floor(LP:GetNetworkPing() * 1000 + 0.5)
+				frames, frameTime = 0, os.clock()
+				islandGui.Enabled = S.island
+				local time = Boss.FormatClock(os.clock() - started)
+				pill.Text = "Azazel   " .. fps .. " FPS   " .. ping .. " ms   " .. time
+				if not Window.Closed then
+					pcall(function()
+						homeStats:SetDesc(summary())
+						homeServer:SetDesc(#Players:GetPlayers() .. "/" .. Players.MaxPlayers .. " players, "
+							.. fps .. " FPS, " .. ping .. " ms, running for " .. time)
+					end)
+				end
+			end
+			task.wait(0.2)
+		end
+	end)
+end
+
+---------------------------------------------------------------- configs
+
+local FOLDER = "Azazel/configs"
+local AUTO = "Azazel/autoload.txt"
+local AUTO_MINE = "Azazel/autoload_" .. LP.UserId .. ".txt"
+for _, path in { "Azazel", FOLDER } do
+	if not isfolder(path) then
+		makefolder(path)
+	end
+end
+
+local function apply(data: { [any]: any })
+	-- older configs saved one rarity as a limit instead of a list
+	for old, new in { buyRarity = "buyRarities", webhookRarity = "webhookRarities", gradeRarity = "pickGrade" } do
+		if type(data[old]) == "string" and data[new] == nil then
+			data[new] = raritiesFrom(data[old])
+		end
+	end
+	if type(data.trashRarity) == "string" and data.trashRarities == nil then
+		data.trashRarities = table.move(Cards.Rarities, 1, table.find(Cards.Rarities, data.trashRarity) or 1, 1, {})
+	end
+	for key, value in data do
+		if S[key] ~= nil and type(S[key]) == type(value) then
+			change(key, value)
+			local control = controls[key]
+			if control then
+				pcall(function()
+					if control.__type == "Dropdown" then
+						control:Select(if type(value) == "table" then table.clone(value) else value)
+					elseif control.__type == "Toggle" then
+						control:Set(value, false)
+					else
+						control:Set(value)
+					end
+				end)
+			end
+		end
+	end
+end
+
+local function configNames(): { string }
+	local names: { string } = {}
+	for _, path in listfiles(FOLDER) do
+		local name = path:match("([^\\/]+)%.json$")
+		if name then
+			table.insert(names, name)
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+local configName, importText = "default", ""
+local picker: any = nil
+
+local function configPath(name: string): string
+	return FOLDER .. "/" .. name .. ".json"
+end
+
+tab = Window:Tab({ Title = "Configs", Icon = "save" })
+tab:Section({ Title = "Save and load" })
+picker = tab:Dropdown({
+	Title = "Saved configs",
+	Values = configNames(),
+	Value = nil,
+	AllowNone = true,
+	Callback = function(value)
+		if type(value) == "string" and value ~= "" then
+			configName = value
+		end
+	end,
+})
+tab:Input({
+	Title = "Config name",
+	Placeholder = "default",
+	Value = "default",
+	Callback = function(value)
+		local clean = tostring(value or ""):gsub("[^%w_%- ]", "")
+		configName = if clean ~= "" then clean else "default"
+	end,
+})
+tab:Button({
+	Title = "Save",
+	Icon = "save",
+	Callback = function()
+		writefile(configPath(configName), Http:JSONEncode(S))
+		picker:Refresh(configNames())
+		notify("Configs", "Saved " .. configName .. ".")
+	end,
+})
+tab:Button({
+	Title = "Load",
+	Icon = "folder-open",
+	Callback = function()
+		if isfile(configPath(configName)) then
+			apply(decode(readfile(configPath(configName))))
+			notify("Configs", "Loaded " .. configName .. ".")
+		else
+			notify("Configs", "There is no config called " .. configName .. ".")
+		end
+	end,
+})
+button(tab, "Delete", "trash-2", function()
+	if isfile(configPath(configName)) then
+		delfile(configPath(configName))
+		picker:Refresh(configNames())
+		notify("Configs", "Deleted " .. configName .. ".")
+	else
+		notify("Configs", "There is no config called " .. configName .. ".")
+	end
+end)
+button(tab, "Refresh the list", "refresh-cw", function()
+	picker:Refresh(configNames())
+end)
+tab:Section({ Title = "Load automatically" })
+for title, path in { ["For this account"] = AUTO_MINE, ["For every account"] = AUTO } do
+	button(tab, title, "power", function()
+		if isfile(configPath(configName)) then
+			writefile(path, configName)
+			notify("Configs", configName .. " will load next time.")
+		else
+			notify("Configs", "Save " .. configName .. " first.")
+		end
+	end)
+end
+button(tab, "Stop loading automatically", "power-off", function()
+	for _, path in { AUTO_MINE, AUTO } do
+		if isfile(path) then
+			delfile(path)
+		end
+	end
+	notify("Configs", "Automatic loading is off.")
+end)tab:Section({ Title = "Share" })
+tab:Button({
+	Title = "Export to clipboard",
+	Icon = "clipboard-copy",
+	Callback = function()
+		local copy = table.clone(S)
+		copy.webhookUrl = nil
+		copy.webhook = nil
+		copy.pingId = nil
+		setclipboard(Http:JSONEncode(copy))
+		notify("Configs", "Copied, without your webhook URL or Discord ID.")
+	end,
+})
+tab:Input({
+	Title = "Paste a config",
+	Placeholder = "{...}",
+	Value = "",
+	Callback = function(value)
+		importText = tostring(value or "")
+	end,
+})
+tab:Button({
+	Title = "Import",
+	Icon = "clipboard-paste",
+	Callback = function()
+		local data = decode(importText)
+		-- a shared config must not redirect your webhook
+		data.webhookUrl = nil
+		data.webhook = nil
+		data.pingId = nil
+		if next(data) then
+			apply(data)
+			notify("Configs", "Imported. Save it to keep it.")
+		else
+			notify("Configs", "That is not a valid config.")
+		end
+	end,
+})
+tab:Section({ Title = "Script" })
+tab:Button({
+	Title = "Turn everything off",
+	Icon = "octagon-x",
+	Callback = function()
+		local off: { [any]: any } = {}
+		for _, job in workers do
+			off[job.key] = false
+		end
+		apply(off)
+		notify("Azazel", "Every automation is off.")
+	end,
+})
+tab:Button({
+	Title = "Unload Azazel",
+	Icon = "trash-2",
+	Callback = function()
+		env.AzazelStop()
+	end,
+})
+
+---------------------------------------------------------------- start and stop
+
+for _, job in workers do
+	task.spawn(function()
+		jobOf[coroutine.running()] = job.key
+		while alive do
+			if S[job.key] then
+				local ok, result = pcall(job.fn)
+				if not alive then
+					break
+				end
+				if ok then
+					activity[job.key] = tostring(result or "Working")
+				else
+					activity[job.key] = "Error, retrying"
+					warn("[Azazel] " .. job.label .. ": " .. tostring(result))
+					task.wait(5)
+				end
+				task.wait(job.interval)
+			else
+				activity[job.key] = nil :: any
+				task.wait(0.3)
+			end
+		end
+	end)
+end
+
+task.spawn(function()
+	while alive do
+		if S.status then
+			pcall(refreshStatus)
+		end
+		task.wait(1)
+	end
+end)
+
+task.spawn(function()
+	while alive do
+		local item = table.remove(queue, 1)
+		if item then
+			pcall(function()
+				request({
+					Url = S.webhookUrl,
+					Method = "POST",
+					Headers = { ["Content-Type"] = "application/json" },
+					Body = Http:JSONEncode({
+						username = "Azazel",
+						content = if item.ping and S.pingId:match("^%d+$") then "<@" .. S.pingId .. ">" else nil,
+						allowed_mentions = { users = if S.pingId:match("^%d+$") then { S.pingId } else nil, parse = {} },
+						embeds = { {
+							title = item.title,
+							description = item.text,
+							color = item.color,
+							footer = if S.webhookName then { text = LP.Name } else nil,
+						} },
+					}),
+				})
+			end)
+		end
+		task.wait(2)
+	end
+end)
+
+task.spawn(function()
+	local last = os.clock()
+	while alive do
+		if os.clock() - last >= S.webhookMinutes * 60 then
+			last = os.clock()
+			report("Azazel summary", summary(), 0x5FB8B6)
+		end
+		task.wait(5)
+	end
+end)
+
+env.AzazelStop = function()
+	if not alive then
+		return
+	end
+	alive = false
+	env.AzazelStop = nil
+	for _, connection in connections do
+		connection:Disconnect()
+	end
+	if S.potato then
+		setPotato(false)
+	end
+	if S.black then
+		setBlack(false)
+	end
+	if S.cutscenes then
+		LP:SetAttribute("CutscenesEnabled", true)
+	end
+	if S.fps then
+		setfpscap(240)
+	end
+	if isfile("Azazel/reexecute.txt") then
+		delfile("Azazel/reexecute.txt")
+	end
+	looksGui:Destroy()
+	islandGui:Destroy()
+	statusGui:Destroy()
+	blackGui:Destroy()
+	pcall(function()
+		Window:Destroy()
+	end)
+end
+
+statusGui.Enabled = S.status
+pcall(function()
+	Window:SelectTab(1)
+end)
+local autoFile = if isfile(AUTO_MINE) then AUTO_MINE else AUTO
+if isfile(autoFile) then
+	local name = readfile(autoFile)
+	if isfile(configPath(name)) then
+		configName = name
+		apply(decode(readfile(configPath(name))))
+	end
+end
+notify("Azazel", "Ready. Right Shift hides or shows the menu.")
