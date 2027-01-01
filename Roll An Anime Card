@@ -614,30 +614,6 @@ local function actAt(target: any, name: string, ...): any
 	end)
 end
 
--- The sky island has no walkable route, so this uses the game's own travel button.
-local function actSky(station: any, name: string, ...): any
-	local args = table.pack(...)
-	local result = act(name, ...)
-	if result.reason ~= "TooFar" or not canWalk() or not lock() then
-		return result
-	end
-	pcall(function()
-		if act("Teleport", "Up").success then
-			local limit = os.clock() + 3
-			while not LP:GetAttribute("AtSkyIsland") and os.clock() < limit do
-				task.wait(0.1)
-			end
-			task.wait(0.3)
-			result = actAt(station, name, table.unpack(args, 1, args.n))
-			if not LP:GetAttribute("DungeonActive") then
-				act("Teleport", "Home")
-			end
-		end
-	end)
-	unlock()
-	return result
-end
-
 local function firePrompt(prompt: any, urgent: boolean?): any
 	local spot = positionOf(prompt)
 	if not spot or not prompt.Enabled then
@@ -666,6 +642,72 @@ local function findPrompt(parent: any, kind: string): any
 	return nil
 end
 
+local skyRetry = 0
+
+local function onSky(): boolean
+	return LP:GetAttribute("AtSkyIsland") == true
+end
+
+local function waitSky(there: boolean, seconds: number): boolean
+	local limit = os.clock() + seconds
+	while onSky() ~= there and os.clock() < limit do
+		task.wait(0.1)
+	end
+	return onSky() == there
+end
+
+-- Walks to the travel portal in your base. True only once the game says you arrived.
+-- (The game's "Up" teleport is the floor button, not the way to the sky island.)
+local function goToSky(): boolean
+	local own = base()
+	local portal = findPrompt(own and own:FindFirstChild("BossPortal"), "SkyTravel")
+	local fired = portal and firePrompt(portal)
+	return fired ~= nil and fired.success == true and waitSky(true, 6)
+end
+
+-- Remote first; takes the portal when the server says it is too far, then comes home.
+local function actSky(station: any, name: string, ...): any
+	local args = table.pack(...)
+	local result = act(name, ...)
+	if result.reason ~= "TooFar" or not canWalk() then
+		return result
+	end
+	if os.clock() < skyRetry or not mayTrip() or not lock() then
+		return { success = false, reason = "Later" }
+	end
+	-- another trip may have finished while this one was queued
+	if not mayTrip() then
+		unlock()
+		return { success = false, reason = "Later" }
+	end
+	local already = onSky()
+	pcall(function()
+		local key = jobOf[coroutine.running()]
+		if key then
+			activity[key] = "Going to the sky island"
+		end
+		if already or goToSky() then
+			task.wait(0.3)
+			result = actAt(station, name, table.unpack(args, 1, args.n))
+		else
+			skyRetry = os.clock() + 60
+			result = { success = false, reason = "Couldn't reach the sky island" }
+		end
+	end)
+	-- only go home from the sky island, and only if this trip brought you there
+	if not already then
+		for _ = 1, 3 do
+			if not onSky() or LP:GetAttribute("DungeonActive") then
+				break
+			end
+			act("Teleport", "Home")
+			waitSky(false, 2)
+		end
+	end
+	tripDone()
+	unlock()
+	return result
+end
 ---------------------------------------------------------------- webhook
 
 local queue: { any } = {}
@@ -2315,7 +2357,7 @@ toggle(tab, "cutscenes", "Auto Skip Cutscenes")
 tab:Section({ Title = "Spending" })
 slider(tab, "reserve", "Cash to keep (%)", 0, 95, "Applies to every feature that spends cash.")
 tab:Section({ Title = "Walking" })
-toggle(tab, "walk", "Walk when too far", "Remote is tried first. Only the sky island uses the game's travel button.")
+toggle(tab, "walk", "Walk when too far", "Remote is tried first. For the sky island it walks to the portal in your base.")
 slider(tab, "walkGap", "Seconds between trips", 0, 120, "Only while Auto Roll is on, so rolling isn't interrupted all the time.")
 
 tab = Window:Tab({ Title = "Base", Icon = "house" })
