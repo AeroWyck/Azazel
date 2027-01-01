@@ -661,8 +661,24 @@ end
 local function goToSky(): boolean
 	local own = base()
 	local portal = findPrompt(own and own:FindFirstChild("BossPortal"), "SkyTravel")
-	local fired = portal and firePrompt(portal)
-	return fired ~= nil and fired.success == true and waitSky(true, 6)
+	local goal = positionOf(portal)
+	if not goal then
+		return false
+	end
+	-- it ignores you from further out, so stand right at it and try again if needed
+	for _, range in { 5, 4, 3, 5 } do
+		if onSky() then
+			return true
+		end
+		if walkTo(goal, range) or distance(goal) <= 6 then
+			task.wait(0.2)
+			fireproximityprompt(portal)
+			if waitSky(true, 3) then
+				return true
+			end
+		end
+	end
+	return onSky()
 end
 
 -- Remote first; takes the portal when the server says it is too far, then comes home.
